@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.13.0] — 2026-12-01
+
+### Fixed
+
+- **A long turn no longer crushes the transcript into a wall of dashed lines.** While the
+  assistant was answering, the drawer's log turned into rows of 1px `--line` dashes with no
+  readable text — one per capability call. `.agent-log` is a fixed-height column flex and
+  `.agent-chip` carries `overflow: hidden` so its label can ellipsize; a flex item whose
+  `overflow` is not `visible` has its automatic minimum size resolve to `0`, so once the
+  column overflowed the browser squashed every chip down to its padding and borders
+  (21px → 10px, text line box → 0) *before* scrolling the box. `flex: none` on the log's
+  children takes shrinking off the table: what overflows is the box, and every row keeps the
+  height its content asks for. Measured in headless Chrome against the real stylesheet, with
+  the same DOM the drawer builds: chip height 10.00px → 26.50px with the text intact, and the
+  log still scrolls (scrollHeight 393px → 706px inside a 232px viewport).
+- Regression coverage in `tests/test_web_styles.py` pins the pair that produces the bug: a
+  transcript row that hides its overflow must not also be left shrinkable.
+
 ## [0.12.0] — 2026-11-27
 
 ### Fixed
