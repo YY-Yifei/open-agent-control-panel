@@ -1253,6 +1253,16 @@ body.resizing {
   gap: 8px;
 }
 
+/* 每一条都按自己的内容高度站好，**不许被这个纵向 flex 压**。
+   `.agent-chip` 自己带 `overflow: hidden`；而一个 flex 子项一旦 overflow 不是
+   visible，它的 `min-height: auto` 就会被解析成 0 —— 于是能力调用一多、盒子装不
+   下时，浏览器先把每个 chip 的文字行压成 0 高（只剩上下边框与内边距），再让盒子
+   滚动。屏幕上就是一片 1px 的虚线，人读不出这一次调用到底跑了什么。
+   `flex: none`（= 0 0 auto）把「压」从选项里去掉：装不下就滚。 */
+.agent-log > * {
+  flex: none;
+}
+
 .agent-msg {
   max-width: 88%;
   padding: 8px 10px;
