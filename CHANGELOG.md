@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.14.0] — 2026-12-06
+
 ### Added
 
 - **The panel now tells you when a task finishes — and the reminder has settings of its
