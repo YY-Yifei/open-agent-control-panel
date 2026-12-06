@@ -571,7 +571,18 @@ def test_a_conversation_payload_speaks_about_messages_only(client, app, fetcher)
         # ``code`` is the panel's own word for "this sentence is ours, in the
         # reader's language" (a lost remote task, a local cancel). It is the
         # panel's vocabulary, not the protocol's — which is what this guards.
-        assert set(message) == {"id", "role", "text", "at", "state", "attachments", "code"}
+        # ``tookSec`` is the panel's own second count for "how long this answer
+        # took", for the same reason.
+        assert set(message) == {
+            "id",
+            "role",
+            "text",
+            "at",
+            "state",
+            "attachments",
+            "code",
+            "tookSec",
+        }
 
 
 def test_unknown_ids_are_404(client) -> None:
@@ -627,3 +638,123 @@ def test_sessions_are_listed_newest_activity_first(client, app, fetcher) -> None
     assert [item["id"] for item in items] == [second["id"], first["id"]]
     assert items[0]["lastText"] == "done"
     assert items[0]["title"] == "second"
+
+
+# ------------------------------------------------------- how long an answer took
+
+
+def _move_clock(app, session_id: str, role: str, at: str) -> None:
+    """Move one stored line's clock, so a duration can be asserted exactly."""
+    with app.state.db.connect() as connection:
+        connection.execute(
+            "UPDATE session_messages SET at = ? WHERE session_id = ? AND role = ?",
+            (at, session_id, role),
+        )
+
+
+def test_each_answer_carries_the_time_it_took(client, app, fetcher) -> None:
+    agent = register(client, fetcher)
+    ScriptedAgent().install(app)
+    session = open_session(client, agent["id"], "Where is Lisbon?")
+
+    _move_clock(app, session["id"], "user", "2026-01-01T00:00:00Z")
+    _move_clock(app, session["id"], "agent", "2026-01-01T00:00:42Z")
+
+    view = client.get(f"/api/panel/sessions/{session['id']}").json()["session"]
+    assert [(m["role"], m["tookSec"]) for m in view["messages"]] == [
+        # The user's own line is what the wait is measured *from*, never an answer.
+        ("user", None),
+        ("agent", 42),
+    ]
+
+
+def test_the_ledger_moving_on_does_not_grow_a_finished_answer(
+    client, app, fetcher
+) -> None:
+    """A duration is read off the conversation, not off ``tasks.updated_at``.
+
+    The task ledger's clock keeps moving long after an answer arrived — every
+    ``GetTask``, every push callback, every refresh writes it. Measuring an answer
+    from it would mean the number grows each time the page is reopened, which is
+    the specific way this feature could lie.
+    """
+    agent = register(client, fetcher)
+    ScriptedAgent().install(app)
+    session = open_session(client, agent["id"], "hello")
+
+    _move_clock(app, session["id"], "user", "2026-01-01T00:00:00Z")
+    _move_clock(app, session["id"], "agent", "2026-01-01T00:00:05Z")
+    with app.state.db.connect() as connection:
+        connection.execute("UPDATE tasks SET updated_at = ?", ("2026-06-01T00:00:00Z",))
+
+    view = client.get(f"/api/panel/sessions/{session['id']}").json()["session"]
+    assert [m["tookSec"] for m in view["messages"]] == [None, 5]
+
+
+def test_a_second_turn_is_measured_from_its_own_message(client, app, fetcher) -> None:
+    agent = register(client, fetcher)
+    ScriptedAgent().install(app)
+    session = open_session(client, agent["id"], "first")
+    client.post(f"/api/panel/sessions/{session['id']}/messages", json={"text": "second"})
+
+    view = client.get(f"/api/panel/sessions/{session['id']}").json()["session"]
+    stamps = [
+        "2026-01-01T00:00:00Z",
+        "2026-01-01T00:00:10Z",
+        "2026-01-01T00:05:00Z",
+        "2026-01-01T00:05:07Z",
+    ]
+    assert [m["role"] for m in view["messages"]] == ["user", "agent", "user", "agent"]
+    with app.state.db.connect() as connection:
+        for message, at in zip(view["messages"], stamps, strict=True):
+            connection.execute(
+                "UPDATE session_messages SET at = ? WHERE id = ?", (at, message["id"])
+            )
+
+    moved = client.get(f"/api/panel/sessions/{session['id']}").json()["session"]
+    # The second turn is its own wait: five seconds after *its* line, not fifteen
+    # seconds after the conversation started.
+    assert [m["tookSec"] for m in moved["messages"]] == [None, 10, None, 7]
+
+
+def test_an_answer_with_no_line_to_measure_from_has_no_duration(
+    client, app, fetcher
+) -> None:
+    agent = register(client, fetcher)
+    ScriptedAgent().install(app)
+    session = open_session(client, agent["id"], "hello")
+
+    with app.state.db.connect() as connection:
+        connection.execute(
+            "DELETE FROM session_messages WHERE session_id = ? AND role = 'user'",
+            (session["id"],),
+        )
+
+    view = client.get(f"/api/panel/sessions/{session['id']}").json()["session"]
+    # ``None`` and not ``0``: "nobody knows when this started" is not "instant".
+    assert [m["tookSec"] for m in view["messages"]] == [None]
+
+
+def test_an_unreadable_clock_is_no_duration_at_all(client, app, fetcher) -> None:
+    agent = register(client, fetcher)
+    ScriptedAgent().install(app)
+    session = open_session(client, agent["id"], "hello")
+
+    _move_clock(app, session["id"], "user", "yesterday")
+
+    view = client.get(f"/api/panel/sessions/{session['id']}").json()["session"]
+    assert [m["tookSec"] for m in view["messages"]] == [None, None]
+
+
+def test_a_clock_that_runs_backwards_is_not_a_negative_duration(
+    client, app, fetcher
+) -> None:
+    agent = register(client, fetcher)
+    ScriptedAgent().install(app)
+    session = open_session(client, agent["id"], "hello")
+
+    _move_clock(app, session["id"], "user", "2026-01-01T00:00:09Z")
+    _move_clock(app, session["id"], "agent", "2026-01-01T00:00:04Z")
+
+    view = client.get(f"/api/panel/sessions/{session['id']}").json()["session"]
+    assert [m["tookSec"] for m in view["messages"]] == [None, 0]

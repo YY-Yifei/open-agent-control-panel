@@ -32,6 +32,8 @@ import { READING_DEFAULT, READING_NAMES, createLayout } from "./layout.js";
 import { esc } from "./html.js";
 // 待定气泡：进度（A2A 的 status.message）只替换那一行，不进对话流。
 import { fillPending, pendingNode, progressKey } from "./progress.js";
+// 一条回答的用时怎么念：会话与助手抽屉共用这一份（单位词仍在 DICT 里）。
+import { formatDuration } from "./duration.js";
 // 「任务完成提醒」的偏好、判据与音效只在 notify.js 里定义一份：设置面板、轮询
 // 与助手抽屉共用它，于是「模型说关了、页面还在响」没有第二条路。
 import {
@@ -185,6 +187,14 @@ const DICT = {
     "time.just": "刚刚",
     "time.minutes": "{n} 分钟前",
     "time.hours": "{n} 小时前",
+
+    // 一条回答的用时：从自己发出到这条回答到达。秒数来自服务端的秒级时钟，
+    // 所以永远整秒 —— 「不到 1 秒」说的是同一秒内到了，不是瞬间。
+    "dur.under": "不到 1 秒",
+    "dur.s": "{n} 秒",
+    "dur.ms": "{m} 分 {s} 秒",
+    "dur.hm": "{h} 小时 {m} 分",
+    "took.hint": "从发出到这条回答到达面板的用时",
     "agent.title": "助手",
     "agent.drawer": "内置助手",
     "splitter.side": "调整侧栏宽度",
@@ -372,6 +382,12 @@ const DICT = {
     "time.just": "just now",
     "time.minutes": "{n} min ago",
     "time.hours": "{n} h ago",
+
+    "dur.under": "under 1s",
+    "dur.s": "{n}s",
+    "dur.ms": "{m}m {s}s",
+    "dur.hm": "{h}h {m}m",
+    "took.hint": "From your message to this answer arriving",
     "agent.title": "Assistant",
     "agent.drawer": "Assistant panel",
     "splitter.side": "Resize the sidebar",
@@ -957,10 +973,15 @@ function renderChat() {
     // 由 hydrateAttachments 用带口令的请求填上 —— <img src> 带不了请求头。
     const files = (message.attachments || []).map(attachmentNode).join("");
     if (!html && !files) return "";
+    // 用时只挂在回答上（服务端只为 agent / error 给 tookSec；用户自己的那条是
+    // 计时起点，不是回答）。拿不到就什么都不画 —— 不写一个 0 秒。
+    const took = formatDuration(message.tookSec, t);
     return `<div class="msg ${role}">
       ${files ? `<div class="files">${files}</div>` : ""}
       ${html ? `<div class="${cls}">${html}</div>` : ""}
-      <div class="meta">${esc(fmtTime(message.at))}</div>
+      <div class="meta">${esc(fmtTime(message.at))}${
+        took ? `<span class="took" title="${esc(t("took.hint"))}"> · ${esc(took)}</span>` : ""
+      }</div>
     </div>`;
   });
   if (session && session.state === "working") {

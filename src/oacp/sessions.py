@@ -39,7 +39,7 @@ from .config import Settings
 from .db import Database
 from .errors import PanelError
 from .tasks import TaskService
-from .util import iso, new_id, title_from, truncate
+from .util import iso, new_id, parse_instant, title_from, truncate
 
 log = logging.getLogger(__name__)
 
@@ -942,26 +942,69 @@ class SessionService:
                         "skipped": item["skipped"],
                     }
                 )
-            view["messages"] = [
-                {
-                    "id": int(message["id"]),
-                    "role": message["role"],
-                    "text": message["text"],
-                    "at": message["at"],
-                    "state": message["state"],
-                    # A reason the panel wrote, as a code: the UI localizes it, so a
-                    # reader never sees the panel's prose in the wrong language.
-                    "code": message["code"],
-                    "attachments": by_message.get(int(message["id"]), []),
-                }
-                for message in messages
-            ]
+            # One pass, so "how long did this answer take" costs no extra query and
+            # no arithmetic in the browser: the turn starts at the user's line and
+            # ends when the answer reaches the conversation.
+            started: str | None = None
+            transcript: list[dict[str, Any]] = []
+            for message in messages:
+                role = message["role"]
+                if role == "user":
+                    started = message["at"]
+                transcript.append(
+                    {
+                        "id": int(message["id"]),
+                        "role": role,
+                        "text": message["text"],
+                        "at": message["at"],
+                        "state": message["state"],
+                        # A reason the panel wrote, as a code: the UI localizes it, so a
+                        # reader never sees the panel's prose in the wrong language.
+                        "code": message["code"],
+                        "attachments": by_message.get(int(message["id"]), []),
+                        # Whole seconds from the user's line to this answer; ``None``
+                        # when there is no line to measure from. See
+                        # :func:`_elapsed_seconds` for why seconds and not millis.
+                        "tookSec": _elapsed_seconds(started, message["at"])
+                        if role in _ANSWERS
+                        else None,
+                    }
+                )
+            view["messages"] = transcript
         return view
 
     def _summary(self, row: sqlite3.Row) -> dict[str, Any]:
         view = self._view(row)
         view["lastText"] = truncate(row["last_text"], 120) if row["last_text"] else ""
         return view
+
+
+#: Roles that *answer* a turn. A user line starts the wait rather than ending it,
+#: and a role the panel has not met yet must not silently acquire a duration.
+_ANSWERS = ("agent", "error")
+
+
+def _elapsed_seconds(started: str | None, at: str) -> int | None:
+    """Whole seconds from a turn's user line to the answer that ends it.
+
+    Both ends are the panel's own ``iso()`` strings, so the difference is measured
+    on one clock and survives a reload or another machine — the browser never does
+    the arithmetic, and a later ``GetTask`` (which keeps moving the task ledger's
+    ``updated_at``) cannot inflate a duration that was already read.
+
+    Seconds are all there is: ``iso()`` keeps whole seconds, so ``0`` here means
+    "within the same second", not "instant", and the UI words it that way rather
+    than printing a precision the ledger does not have.
+    """
+    if not started:
+        return None
+    try:
+        gap = parse_instant(at) - parse_instant(started)
+    except (TypeError, ValueError):
+        # An unreadable timestamp is not worth failing a whole conversation over;
+        # that answer simply has no duration attached.
+        return None
+    return max(0, int(gap.total_seconds()))
 
 
 def _repeats(previous: str, text: str) -> bool:

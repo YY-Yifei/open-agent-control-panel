@@ -6,6 +6,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Every answer now says how long it took.** Under each reply in a conversation the
+  panel prints the wait from your own line to that answer arriving — `· 3 秒` / `· 3s`,
+  and `1 分 05 秒` for a long one. The number is computed on the server from
+  `session_messages.at` and travels as `tookSec` on every `agent` / `error` message, so
+  it is the same number on every machine, it survives a reload, and a later `GetTask`
+  cannot inflate it — the task ledger's `updated_at` keeps moving, an answer's arrival
+  does not. `null` means "no line to measure from" and `0` means "the same second": the
+  panel prints nothing for the first and "under 1s" for the second, because a confident
+  `0s` would claim a precision the ledger does not have. The assistant drawer's own
+  rounds get the same label, timed in the browser (that turn is the drawer's, not a
+  task) and stored in the local transcript so a refresh does not lose it. The wording
+  lives in one place, `web/duration.js`, with the unit words still coming from the page's
+  dictionary in both languages.
+
 ## [0.14.0] — 2026-12-06
 
 ### Added

@@ -19,6 +19,8 @@ import { createCatalog } from "./catalog.js";
 import { createTabLock } from "./tablock.js";
 import { escapeHtml, renderMarkdown } from "../md.js";
 import { SOUND_NAMES } from "../notify.js";
+// 一轮回答用了多久怎么念 —— 与主对话的每个回答同一份格式化。
+import { formatDuration, toSeconds } from "../duration.js";
 
 const LOG_KEY = "oacp.agent.log";
 /** Mirrors app.js's `API`: this file had the base path spelled out three times. */
@@ -95,6 +97,22 @@ export function transcriptBody(role, text) {
   return role === "agent" ? { html: renderMarkdown(value) } : { text: value };
 }
 
+/**
+ * One transcript entry, with a duration only when there really is one.
+ *
+ * `readLog` and `remember` both come through here: two copies of "absent, not
+ * null" would drift, and then the value that is stored and the value that is
+ * rendered would disagree about the same round.
+ */
+function logEntry(role, text, tookSec) {
+  const entry = { role: role === "user" ? "user" : "agent", text };
+  // Absent, not `null`: a round nobody timed has no duration, and must not come
+  // back as "0s".
+  const took = toSeconds(tookSec);
+  if (took !== undefined) entry.tookSec = took;
+  return entry;
+}
+
 function readLog() {
   try {
     const raw = localStorage.getItem(LOG_KEY);
@@ -103,7 +121,7 @@ function readLog() {
     return parsed
       .filter((item) => item && typeof item.text === "string")
       .slice(-LOG_ROUNDS * 2)
-      .map((item) => ({ role: item.role === "user" ? "user" : "agent", text: item.text }));
+      .map((item) => logEntry(item.role, item.text, item.tookSec));
   } catch {
     return [];
   }
@@ -159,6 +177,10 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
   let tabLock = null;
   let log = readLog();
   let attempt = 0;
+  // When the user's line was handed over, in ms; ``0`` means nothing is in flight.
+  // The round's duration is measured here rather than on the server because this
+  // turn is the drawer's own — there is no task ledger under it to read a clock off.
+  let turnStarted = 0;
   let retryTimer = null;
   let stopped = false;
   let busy = false;
@@ -249,7 +271,7 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
     return box.scrollHeight - box.scrollTop - box.clientHeight < 80;
   }
 
-  function append(role, text) {
+  function append(role, text, tookSec) {
     const box = el("#agent-log");
     if (!box) return;
     const pinned = pinnedToBottom(box);
@@ -261,6 +283,15 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
       node.innerHTML = body.html;
     } else {
       node.textContent = body.text;
+    }
+    // Inside the bubble, not beside it: a position that depended on how wide this
+    // answer happened to be would put the number somewhere different every round.
+    const took = formatDuration(tookSec, host.t);
+    if (took) {
+      const meta = doc.createElement("div");
+      meta.className = "agent-took";
+      meta.textContent = took;
+      node.appendChild(meta);
     }
     box.appendChild(node);
     if (pinned) box.scrollTop = box.scrollHeight;
@@ -292,7 +323,7 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
     // in flight would come back to a `thinking` that points at a detached element
     // and refuse to draw again.
     thinking = null;
-    for (const entry of log) append(entry.role, entry.text);
+    for (const entry of log) append(entry.role, entry.text, entry.tookSec);
     box.scrollTop = box.scrollHeight;
   }
 
@@ -300,9 +331,9 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
    * A model turn: on screen and in `history`, through the same two calls — the two
    * branches that can produce one must not drift apart.
    */
-  function recordTurn(text) {
-    append("agent", text);
-    remember("agent", text);
+  function recordTurn(text, tookSec) {
+    append("agent", text, tookSec);
+    remember("agent", text, tookSec);
   }
 
   /**
@@ -310,8 +341,8 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
    * agree, or the `history` the model sees changes size simply because a tab took
    * the socket over (`readLog` truncates).
    */
-  function remember(role, text) {
-    log.push({ role, text });
+  function remember(role, text, tookSec) {
+    log.push(logEntry(role, text, tookSec));
     if (log.length > LOG_ROUNDS * 2) log = log.slice(-LOG_ROUNDS * 2);
     writeLog(log);
   }
@@ -637,7 +668,12 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
         setStatus(state === "online" ? "online" : "offline", code || "");
         // A turn cut off by a dropped socket never reaches `onTurn`, so the
         // composer would otherwise stay disabled for the rest of the session.
-        if (state !== "online") setBusy(false);
+        // The same applies to the clock: a turn nobody is waiting for any more
+        // must not be charged to whatever answer arrives later.
+        if (state !== "online") {
+          turnStarted = 0;
+          setBusy(false);
+        }
         if (state === "offline" && !stopped) scheduleRetry();
       },
       onEvent: () => {
@@ -645,8 +681,12 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
       },
       onTurn: ({ status, text, error }) => {
         setBusy(false);
+        // Read once and forget the start: a cancelled or failed turn must not hand
+        // its clock to whatever answer comes next.
+        const tookSec = turnStarted ? (Date.now() - turnStarted) / 1000 : null;
+        turnStarted = 0;
         if (status === "completed" && text) {
-          recordTurn(text);
+          recordTurn(text, tookSec);
           // 这一轮成功了。该不该真的提醒（开关、音量、是不是只在后台）由页面的
           // notify.js 判 —— 抽屉只报告「助手这边完成了」，不自己写第二套判据。
           if (typeof host.notifyDone === "function") host.notifyDone({ source: "agent", text });
@@ -658,7 +698,7 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
         } else if (text) {
           // A failed turn with text still reports the error above, so anything that
           // reaches here is a turn.
-          recordTurn(text);
+          recordTurn(text, tookSec);
         } else {
           append("note", host.t("agent.empty"));
         }
@@ -775,6 +815,9 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
       client.close(1000, "tab released");
       client = null;
     }
+    // Nothing is in flight after this: a clock left armed here would be charged
+    // to whatever answer came next, whenever that is.
+    turnStarted = 0;
     setBusy(false);
     setStatus("offline");
   }
@@ -798,6 +841,9 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
     input.style.height = "";
     append("user", text);
     remember("user", text);
+    // The clock starts when the line is handed over, not when the first frame comes
+    // back: what a person waits for includes the link itself.
+    turnStarted = Date.now();
     setBusy(true);
     try {
       await client.send(text, history);
@@ -806,6 +852,7 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
       const stop = el("#agent-stop");
       if (stop && busy) stop.hidden = false;
     } catch (error) {
+      turnStarted = 0;
       setBusy(false);
       append("error", String((error && error.message) || error));
     }
@@ -826,8 +873,19 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
       append("error", String((error && error.message) || error));
     } finally {
       // `onTurn` normally clears this; if the turn never reports back, the input
-      // must still come back.
-      setBusy(false);
+      // must still come back — and so must the clock, or a later answer inherits
+      // the wait of a turn that was already given up on.
+      //
+      // For *this* turn only: `cancel` is awaited, and by the time it settles the
+      // turn it named can already be over — reported by `onTurn`, with the next
+      // question typed and a new clock running. `client.turnId` is `null` once a
+      // turn ends (client.js), so this comparison separates "still mine" from
+      // "already gone"; without it the new turn loses its duration and its
+      // composer is unlocked mid-flight.
+      if (!client || client.turnId === turnId) {
+        turnStarted = 0;
+        setBusy(false);
+      }
     }
   }
 
