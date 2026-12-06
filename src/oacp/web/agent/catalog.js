@@ -21,6 +21,9 @@
 // 就是它们的直读 —— 两处各写一份数字，迟早会出现「控制器收 480、schema 却
 // 拒了 480」这种只有模型会撞上的错位。
 import { DRAWER, READING_NAMES, READING_PRESETS, SIDEBAR } from "../layout.js";
+// 音色名同理：设置面板、schema 的 enum 与合成表只该有一份名单 ——
+// 各写一份，迟早出现「设置面板里能选、模型说它不存在」的音色。
+import { FIELDS, SOUND_DEFAULT, SOUND_NAMES, VOLUME } from "../notify.js";
 
 /** Result text larger than this is cut before it reaches the model. */
 export const MAX_RESULT_CHARS = 4000;
@@ -209,6 +212,45 @@ function inspectionText(data, reason, fallback) {
   return text;
 }
 
+// ------------------------------------------------------------------- helpers
+
+/** 系统通知权限读给模型听的样子。技术状态要翻成「人还差做什么」。 */
+function permissionLine(permission) {
+  if (permission === "granted") return "granted";
+  // denied 不是「还没问过」：`Notification.requestPermission()` 在 denied 下
+  // 不会再弹框，设置面板里的开关也只会用这条 toast 顶回来。真正能改它的只有
+  // 浏览器的站点设置 —— 把人指向面板等于让他去点一个点不动的开关。
+  if (permission === "denied")
+    return "the browser denied it — the person has to allow notifications for this site in the browser's site settings";
+  if (permission === "unsupported") return "this browser has no Notification API";
+  return "not granted yet — the person has to allow it in the settings panel";
+}
+
+/** `desktop=true` 没落地的原因。与 permissionLine 分开：这是「这次写入」的事实。 */
+function blockedLine(blocked) {
+  if (blocked === "denied") return "the browser denied notification permission";
+  if (blocked === "unsupported") return "this browser has no Notification API";
+  return "notification permission was not granted yet";
+}
+
+/**
+ * 「字段与 action 之后」的三条规矩：只带字段 = set；get / reset 带字段是错；
+ * set 空转也是错。ui_layout 与 ui_notify_settings 共用一份 —— 这两条能力的
+ * 行为必须一致，各写一份的话，将来放松其中一条会悄悄让另一条分叉。
+ */
+function settleAction(action, named, fields) {
+  if (action === "get" && named) {
+    throw new Error("action=get only reads: drop the fields, or use action=set");
+  }
+  if (action === "reset" && named) {
+    throw new Error("action=reset ignores the other fields: drop them, or use action=set");
+  }
+  if (action === "set" && !named) {
+    throw new Error(`action=set needs at least one of ${fields.join(" / ")}`);
+  }
+  return action || (named ? "set" : "get");
+}
+
 // ------------------------------------------------------------------- catalog
 
 /**
@@ -286,23 +328,10 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
       run: async ({ action, reading, sidebar, drawer, docked }) => {
         // 只带字段、不给 action：当成 set。模型很容易照着字段描述直接写
         // `ui_layout({"reading":"wide"})`，而「什么都没发生、却拿到一个成功回报」
-        // 是这一轮最不能留的形状。反过来，action=get 同时带字段要显式报错 ——
-        // 不能让那些字段看起来生效了。
+        // 是这一轮最不能留的形状。三条规矩与 ui_notify_settings 共用
+        // settleAction —— 对「复位 + 字段」这种形状的理解必须一样。
         const named = [reading, sidebar, drawer, docked].some((value) => value !== undefined);
-        if (action === "get" && named) {
-          throw new Error("action=get only reads: drop the fields, or use action=set");
-        }
-        // reset 是「全部复位」，其余字段根本到不了控制器（宿主直接 return
-        // layout.reset()）。不拦住的话「复位 + reading=wide」会被当成两件事
-        // 都做了，而模型会照着一个没生效的 reading 往下说。
-        if (action === "reset" && named) {
-          throw new Error("action=reset ignores the other fields: drop them, or use action=set");
-        }
-        // set 空转也要在这里挡：别的宿主只会把现状回给你，不会抛。
-        if (action === "set" && !named) {
-          throw new Error("action=set needs at least one of reading / sidebar / drawer / docked");
-        }
-        const mode = action || (named ? "set" : "get");
+        const mode = settleAction(action, named, ["reading", "sidebar", "drawer", "docked"]);
         // 守卫接缝本身：`ui` 是注入的，别的宿主（测试、live_client）未必有 layout。
         // 不检查的话这里抛的是 TypeError，模型收到 EXECUTION_FAILED —— 「这个页面
         // 没有布局」和「工具坏了」是两件需要说得很不一样的事。
@@ -328,6 +357,93 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
         // Values outside the schema's min/max never reach this body — they are
         // rejected as ARGUMENTS_INVALID first. That is deliberate: the model should
         // not have to probe for the range, and a rejected call is honest.
+        if (state.adjusted && state.adjusted.length) lines.push(`adjusted: ${state.adjusted.join("; ")}`);
+        return lines.join("\n");
+      },
+    },
+    {
+      tier: TIER_READ,
+      declaration: {
+        name: "ui_notify_settings",
+        description:
+          "查看或调整「任务完成提醒」：是否提醒、是否播放提示音、音色、音量、是否只在页面在后台时提醒、是否发系统通知。用户说「太吵」「关掉提示音」「任务完成时提醒我」时用它。只改这台浏览器里的偏好，不动任何数据。",
+        timeoutMs: 5000,
+        parameters: object({
+          action: {
+            type: "string",
+            enum: ["get", "set", "reset"],
+            description:
+              "get=只读当前偏好（不带其它字段时的默认）；set=按其余字段调整（只带字段、不传 action 也按 set）；reset=全部恢复默认（不与其它字段同用）",
+          },
+          enabled: { type: "boolean", description: "true=任务完成时提醒（默认）；false=完全不提醒" },
+          sound: { type: "boolean", description: "true=播放提示音（默认）；false=只弹提示、不发声" },
+          tone: {
+            type: "string",
+            enum: SOUND_NAMES,
+            // 只列名字，不在这里另抄一份中文注解：注解与 enum 分开维护的话，
+            // 新增音色时枚举收了、这句文案还停在三个（设置面板里有的，模型说没有）。
+            description: `音色（${SOUND_NAMES.join(" / ")}，默认 ${SOUND_DEFAULT}）`,
+          },
+          // 边界与描述都从 notify.js 的 VOLUME 来：改一处就两处一起变，schema
+          // 与控制器不会各接受一个范围。
+          volume: {
+            type: "integer",
+            minimum: VOLUME.min,
+            maximum: VOLUME.max,
+            description:
+              `音量 ${VOLUME.min}~${VOLUME.max}` + (VOLUME.min === 0 ? "；0 等于静音" : ""),
+          },
+          backgroundOnly: {
+            type: "boolean",
+            description:
+              "true=只在页面在后台（用户切到别的标签页）时提醒；false=任何时候都提醒（默认）",
+          },
+          desktop: {
+            type: "boolean",
+            description:
+              "true=同时发系统通知。只有浏览器已经允许通知时才生效；还没问过（default）时让用户在设置面板里打开，已被浏览器拒绝（denied）时只能由用户去浏览器的站点设置里允许",
+          },
+        }, []),
+      },
+      run: async ({ action, ...fields }) => {
+        // 与 ui_layout 同一条规矩：只带字段 = set；get / reset 带字段要显式报错；
+        // set 空转也是错 —— 「什么都没发生、却回一个成功」是最坏的一种回答。
+        // 字段名单只有 notify.js 的 FIELDS 一份：patch 按收到的字段走，报错
+        // 文案用它。schema 因为每个字段的类型/范围不同，只能各写一遍。
+        const patch = {};
+        // 收到的字段（schema 已经挡掉了未知键）原样流过，而不是照 NOTIFY_FIELDS
+        // 再抄一遍：schema 加了字段却忘了抄到这里的话，参数会通过校验、然后被
+        // 悄悄丢掉，set 静默退化成 get。
+        for (const key of Object.keys(fields)) {
+          if (fields[key] !== undefined) patch[key] = fields[key];
+        }
+        const named = Object.keys(patch).length > 0;
+        const mode = settleAction(action, named, FIELDS);
+        // 守卫接缝本身：别的宿主（测试、live_client）未必有偏好控制器。
+        // 不检查的话这里抛的是 TypeError，模型收到 EXECUTION_FAILED ——
+        // 「这个页面没有这个设置」和「工具坏了」是两件该说得很不一样的事。
+        // 只转发**真正给了值**的字段：控制器把显式 undefined 当成写坏（见
+        // notify.js 的 apply），替模型补一串 undefined 会把一次合法的部分
+        // 修改变成一个错误的来源。
+        patch.action = mode;
+        const state =
+          typeof ui.notifySettings === "function" ? await ui.notifySettings(patch) : null;
+        if (!state) {
+          throw new Error(
+            mode === "get"
+              ? "this page has no notification settings to read"
+              : "this page has no notification settings to change",
+          );
+        }
+        const lines = [
+          `enabled=${state.enabled}`,
+          `sound=${state.sound} tone=${state.tone} volume=${state.volume}` +
+            (state.sound === true && Number(state.volume) === 0 ? " (volume 0 = silent)" : ""),
+          `backgroundOnly=${state.backgroundOnly}`,
+          `desktop=${state.desktop} (system notification: ${permissionLine(state.permission)})`,
+        ];
+        // 请求了 desktop=true 却没落地：必须说出来，否则模型会照着"已打开"往下讲。
+        if (state.desktopBlocked) lines.push(`desktop stayed off: ${blockedLine(state.desktopBlocked)}`);
         if (state.adjusted && state.adjusted.length) lines.push(`adjusted: ${state.adjusted.join("; ")}`);
         return lines.join("\n");
       },

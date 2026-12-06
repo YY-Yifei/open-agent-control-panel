@@ -14,7 +14,13 @@
     <aside class="side" id="side">
       <div class="side-top">
         <a class="brand" href="#/">智能体面板</a>
-        <span class="version" id="version"></span>
+        <!-- 设置是全局的，不挂在某个智能体上：放在顶栏而不是底部那排按钮里 ——
+             底部已经有三个按钮，再加一个会把它们挤出侧栏。 -->
+        <span class="side-top-right">
+          <button class="link" id="settings" type="button" data-i18n="settings.open"
+                  data-i18n-title="settings.open">设置</button>
+          <span class="version" id="version"></span>
+        </span>
       </div>
 
       <div class="side-search">

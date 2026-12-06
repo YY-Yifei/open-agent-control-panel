@@ -32,6 +32,17 @@ import { READING_DEFAULT, READING_NAMES, createLayout } from "./layout.js";
 import { esc } from "./html.js";
 // 待定气泡：进度（A2A 的 status.message）只替换那一行，不进对话流。
 import { fillPending, pendingNode, progressKey } from "./progress.js";
+// 「任务完成提醒」的偏好、判据与音效只在 notify.js 里定义一份：设置面板、轮询
+// 与助手抽屉共用它，于是「模型说关了、页面还在响」没有第二条路。
+import {
+  SOUND_NAMES,
+  VOLUME,
+  completionPlan,
+  createNotifyStore,
+  finishedTurn,
+  playSound,
+  primeSound,
+} from "./notify.js";
 
 const API = "/api/panel";
 const TOKEN_KEY = "oacp.token";
@@ -210,6 +221,34 @@ const DICT = {
     // 动作放在最前：待定气泡是一行 nowrap + 省略号，窄窗口吃掉的是尾巴。
     "sync.stalled": "这一轮取不到进度：点「停止」可立刻收尾，自动重试 {n} 秒一次",
     "sync.auth": "这一轮取不到进度：面板口令不对。点「停止」或刷新页面会重新弹出口令框",
+    // 任务完成提醒。文案在页面这一层选：notify.js 只存偏好与判据，不写字。
+    "settings.open": "设置",
+    "settings.title": "设置",
+    "settings.sub": "这些偏好只存在这台浏览器里，不会同步到别处。",
+    "settings.enabled": "任务完成时提醒我",
+    "settings.enabled.hint": "提醒是页面里的一行提示；音效与系统通知在下面单独开关。",
+    "settings.sound": "播放提示音",
+    "settings.tone": "音色",
+    "settings.tone.chime": "叮咚",
+    "settings.tone.bell": "铃",
+    "settings.tone.blip": "轻提示",
+    "settings.preview": "试听",
+    "settings.volume": "音量",
+    "settings.background": "只在页面在后台时提醒",
+    "settings.background.hint": "开着时，你正看着的页面不会被打断；切到别的标签页才会提醒。",
+    "settings.desktop": "同时发系统通知",
+    "settings.desktop.granted": "浏览器已允许通知。",
+    "settings.desktop.default": "打开时会向浏览器请求通知权限。",
+    "settings.desktop.denied": "浏览器拒绝了通知权限；请在地址栏的站点设置里允许后再打开。",
+    "settings.desktop.unsupported": "这个浏览器没有系统通知（Notification API）。",
+    "settings.reset": "恢复默认",
+    "settings.close": "关闭",
+    "settings.previewFailed": "这个浏览器出不了声（没有可用的 AudioContext）",
+    "notify.done": "「{title}」已完成",
+    "notify.done.title": "任务已完成",
+    "notify.agent.done": "助手已回答",
+    "notify.agent.title": "助手已回答",
+
     "error.generic": "出错了",
   },
   en: {
@@ -371,6 +410,36 @@ const DICT = {
     "sync.stalled": "No progress from this turn — press Stop to end it; retrying every {n} s",
     "sync.auth":
       "No progress from this turn — the panel token is wrong; press Stop or reload the page to be asked for it",
+    "settings.open": "Settings",
+    "settings.title": "Settings",
+    "settings.sub": "These preferences live in this browser only — nothing is synced.",
+    "settings.enabled": "Tell me when a task finishes",
+    "settings.enabled.hint":
+      "The reminder is an in-page toast; sound and system notifications are separate switches below.",
+    "settings.sound": "Play a sound",
+    "settings.tone": "Tone",
+    "settings.tone.chime": "Chime",
+    "settings.tone.bell": "Bell",
+    "settings.tone.blip": "Blip",
+    "settings.preview": "Preview",
+    "settings.volume": "Volume",
+    "settings.background": "Only while this page is in the background",
+    "settings.background.hint":
+      "While this is on, a page you are looking at stays quiet; the reminder waits until you switch tabs.",
+    "settings.desktop": "Also send a system notification",
+    "settings.desktop.granted": "This browser allows notifications.",
+    "settings.desktop.default": "Turning this on asks the browser for permission.",
+    "settings.desktop.denied":
+      "The browser denied notifications — allow them in the site settings, then try again.",
+    "settings.desktop.unsupported": "This browser has no system notifications (Notification API).",
+    "settings.reset": "Restore defaults",
+    "settings.close": "Close",
+    "settings.previewFailed": "This browser cannot play a sound (no AudioContext)",
+    "notify.done": "“{title}” is done",
+    "notify.done.title": "Task finished",
+    "notify.agent.done": "The assistant has answered",
+    "notify.agent.title": "Assistant answered",
+
     "error.generic": "Something went wrong",
   },
 };
@@ -439,6 +508,15 @@ function autosize(textarea) {
   textarea.style.height = `${Math.min(textarea.scrollHeight, 180)}px`;
 }
 
+/** 隐私模式下读 localStorage 本身就会抛 —— 交给偏好控制器的是「有或没有」。 */
+function safeLocalStorage() {
+  try {
+    return window.localStorage;
+  } catch {
+    return null;
+  }
+}
+
 /* -------------------------------------------------------------- API 层 */
 
 async function api(path, options = {}) {
@@ -502,6 +580,12 @@ const state = {
   syncStalled: null,
 };
 
+/**
+ * 任务完成提醒的偏好。`null` 只在 boot 之前成立 —— 设置面板、轮询与助手抽屉
+ * 全部经过它，于是「页面里关掉了、某个角落还在响」没有第二条路。
+ */
+let notifyStore = null;
+
 let pollTimer = null;
 /** 轮询节奏。提示语里的秒数由这些常量推出来 —— 改一个数就该改一处。 */
 const POLL_FIRST_MS = 1200;
@@ -510,6 +594,125 @@ const POLL_STALLED_MS = 15000;
 // 每一次轮询都有一个「代」。只看会话 id 不够：重新打开同一个会话时 id 没变，
 // 上一轮那个还在 await 的 tick 会带着同一个 id 回来。
 let pollGen = 0;
+
+/* -------------------------------------- 完成提醒（notify.js 是唯一真源） */
+
+/** 系统通知的权限。没有 Notification API 时是 `unsupported`，不是「被拒绝」。 */
+function notifyPermission() {
+  return typeof Notification === "undefined" ? "unsupported" : Notification.permission;
+}
+
+/**
+ * 发一条系统通知。权限在这一刻被撤销、或系统关掉了通知时 `new Notification`
+ * 会抛：只留一条控制台记录，不让一次没弹出影响任务本身。
+ */
+function desktopNotification(title, body, onOpen) {
+  try {
+    const note = new Notification(title, { body });
+    note.onclick = () => {
+      try {
+        window.focus();
+      } catch {
+        /* 有些环境不允许聚焦，但「跳到那段会话」仍然该发生 */
+      }
+      try {
+        if (typeof onOpen === "function") onOpen();
+      } finally {
+        note.close();
+      }
+    };
+  } catch (error) {
+    // 权限可能刚被撤销、系统也可能关掉了通知。页面里的 toast 已经发生过，
+    // 这里只留一条记录：一次弹不出来不该把「任务完成」这件事也弄坏。
+    console.warn("system notification failed", error);
+  }
+}
+
+/** 一行话：系统通知里不该出现几十行 Markdown。 */
+function clipLine(text, max = 120) {
+  return String(text || "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+/**
+ * 后台页面上的 toast 会在两秒多后自己消失 —— 人回来时什么也看不到。所以页面
+ * 在后台时先挂起这一条，等它重新可见再弹；声音与系统通知仍然当场发生。
+ */
+const pendingToasts = [];
+let toastsBound = false;
+
+function flushPendingToasts() {
+  if (document.hidden || !pendingToasts.length) return;
+  for (const { message, kind } of pendingToasts.splice(0)) toast(message, kind);
+}
+
+// 监听器只挂一次、由模块级队列兜着：每次提醒各挂一个的话，一个整夜没回来
+// 的标签页会攒下一串，回来时同时炸出好几条；页面走了还要把它们清掉，别让
+// 不属于这个页面的提示活过页面。
+function bindToastFlush() {
+  if (toastsBound) return;
+  toastsBound = true;
+  document.addEventListener("visibilitychange", flushPendingToasts);
+  window.addEventListener("pagehide", () => {
+    pendingToasts.splice(0);
+  });
+}
+
+function toastWhenVisible(message, kind = "ok") {
+  if (!document.hidden) {
+    toast(message, kind);
+    return;
+  }
+  // 同一条提示挂两次没有意义（同一个会话重复完成是同一句话）：后一次顶掉
+  // 前一次的位置。
+  const seen = pendingToasts.findIndex((item) => item.message === message && item.kind === kind);
+  if (seen >= 0) pendingToasts.splice(seen, 1);
+  pendingToasts.push({ message, kind });
+  bindToastFlush();
+}
+
+/**
+ * 「这一轮做完了」。轮询与助手抽屉都走这里 —— 该不该提醒、怎么提醒只在
+ * notify.js 的 completionPlan 里判一次。
+ */
+function notifyDone({ source = "session", session = null, text = "" } = {}) {
+  if (!notifyStore) return;
+  // 助手的一轮回答不算「任务完成」那种等待：人正看着抽屉时，回答本身就在屏幕上，
+  // 再响一声只是噪音。它只在页面在后台时提醒 —— 那时你才真的需要被叫回来。
+  // （A2A 的那一轮不同：它是用户点名要「完成时告诉我」的那件事，按设置提醒。）
+  if (source === "agent" && !document.hidden) return;
+  const settings = notifyStore.state;
+  const plan = completionPlan(settings, {
+    hidden: Boolean(document.hidden),
+    permission: notifyPermission(),
+  });
+  if (!plan.notify) return;
+
+  const title = (session && session.title) || t("session.untitled");
+  toastWhenVisible(source === "agent" ? t("notify.agent.done") : t("notify.done", { title }));
+  if (plan.sound) playSound(settings.tone, settings.volume);
+  if (!plan.desktop) return;
+
+  if (source === "agent") {
+    desktopNotification(t("notify.agent.title"), clipLine(text) || t("notify.agent.done"));
+    return;
+  }
+  // 系统通知里说清是哪一段：智能体名 + 会话标题。点它跳到那段会话 ——
+  // 人已经在里面时不跳，免得把正在读的位置扯走。
+  // 用会话自己带的名字，而不是此刻页面上的智能体：这一拍之前 await 过，
+  // 期间用户可能已经换了智能体，`currentAgent()` 会把「别人的名字」写到这条
+  // 通知上。
+  const where = [session && session.agentName, session && session.title].filter(Boolean).join(" · ");
+  const target =
+    session && session.id && session.agentId
+      ? `#/a/${encodeURIComponent(session.agentId)}/${encodeURIComponent(session.id)}`
+      : "";
+  desktopNotification(t("notify.done.title"), where || title, () => {
+    if (target && (!state.session || state.session.id !== session.id)) go(target);
+  });
+}
 
 /* ------------------------------------------------------------------ 渲染 */
 
@@ -1941,6 +2144,9 @@ function startPolling() {
         renderPending();
       }
       const previous = state.session;
+      // 只在这一拍判一次：`working → done` 的那次跃迁。必须在换掉 state.session
+      // 之前算，之后 `previous` 就只剩一个被替换的对象。
+      const finished = finishedTurn(previous, data.session);
       const advanced =
         data.session.messages.length !== previous.messages.length ||
         data.session.state !== previous.state;
@@ -1956,6 +2162,10 @@ function startPolling() {
       } else if (moved) {
         renderPending();
       }
+      // 画完再提醒：提示音与通知不该跑在「屏幕上还是旧样子」前面。
+      // `refreshSessions()` 用掉了一个 await：这一拍可能已经过期（用户换了会话，
+      // 或又发了一条消息）。过期的 tick 没有资格报「完成」。
+      if (finished && !stale()) notifyDone({ source: "session", session: data.session });
     } catch (error) {
       // 这一拍可能属于一个**已经离开**（或已经重开）的会话：它的失败不该记到新
       // 一轮头上，更不能用 stopPolling() 清掉新一轮刚排上的定时器 —— 那会静默
@@ -2046,7 +2256,7 @@ async function handleAction(action, element) {
 
 /* ------------------------------------------------------------------ 弹窗 */
 
-function openModal(html) {
+function openModal(html, { className = "" } = {}) {
   const root = $("#modal-root");
   // Another dialog is about to take `#modal-root`. If a confirmation was pending
   // there, settle it now as unanswered: leaving it armed would fire the model's
@@ -2054,8 +2264,9 @@ function openModal(html) {
   const pending = confirmCanceller;
   confirmCanceller = null;
   if (pending) pending();
+  const classes = className ? `modal ${className}` : "modal";
   root.innerHTML = `<div class="modal-backdrop" data-close="1">
-    <div class="modal" role="dialog" aria-modal="true">${html}</div>
+    <div class="${classes}" role="dialog" aria-modal="true">${html}</div>
   </div>`;
   document.body.style.overflow = "hidden";
   const focusable = root.querySelector("input, textarea, button");
@@ -2292,6 +2503,224 @@ function openTokenDialog() {
   });
 }
 
+/* ------------------------------------------------------------------ 设置 */
+
+/** 权限 → 一句人话。四种状态都要有话说：`default` 不是错误，是「还没问过」。 */
+function permissionHint(permission) {
+  if (permission === "granted") return t("settings.desktop.granted");
+  if (permission === "denied") return t("settings.desktop.denied");
+  if (permission === "unsupported") return t("settings.desktop.unsupported");
+  return t("settings.desktop.default");
+}
+
+// 设置弹窗对偏好 store 的订阅。弹窗被 openModal 换掉之后，订阅自己退场
+// （`paint` 找不到控件就 unsubscribe），不会留着去碰一个不存在的 DOM。
+let settingsOff = null;
+
+function openSettingsDialog() {
+  if (!notifyStore) return;
+  const current = notifyStore.state;
+  const checkbox = (id, key, label, hint = "") => `
+    <div class="setting">
+      <input type="checkbox" id="${id}"${current[key] ? " checked" : ""} />
+      <span class="setting-main">
+        <label for="${id}">${esc(label)}</label>
+        ${hint ? `<span class="hint">${esc(hint)}</span>` : ""}
+      </span>
+    </div>`;
+  // 音色选项来自 notify.js 的 SOUND_NAMES：界面上能选的就是音效表里真有的，
+  // 不另抄一份名单。
+  const tones = SOUND_NAMES.map(
+    (name) =>
+      `<option value="${name}"${name === current.tone ? " selected" : ""}>${esc(t(`settings.tone.${name}`))}</option>`,
+  ).join("");
+  openModal(
+    `
+    <h2>${esc(t("settings.title"))}</h2>
+    <p class="sub">${esc(t("settings.sub"))}</p>
+    <div class="settings">
+      ${checkbox("notify-enabled", "enabled", t("settings.enabled"), t("settings.enabled.hint"))}
+      ${checkbox("notify-sound", "sound", t("settings.sound"))}
+      <div class="setting-row">
+        <label for="notify-tone">${esc(t("settings.tone"))}</label>
+        <select id="notify-tone">${tones}</select>
+        <button class="btn sm ghost" id="notify-preview" type="button">${esc(t("settings.preview"))}</button>
+      </div>
+      <div class="setting-row">
+        <label for="notify-volume">${esc(t("settings.volume"))}</label>
+        <input type="range" id="notify-volume" min="${VOLUME.min}" max="${VOLUME.max}"
+               step="1" value="${current.volume}" />
+        <output id="notify-volume-out">${current.volume}%</output>
+      </div>
+      ${checkbox("notify-background", "backgroundOnly", t("settings.background"), t("settings.background.hint"))}
+      ${checkbox("notify-desktop", "desktop", t("settings.desktop"))}
+      <span class="hint" id="notify-desktop-hint">${esc(permissionHint(notifyPermission()))}</span>
+    </div>
+    <footer>
+      <button class="btn ghost" id="notify-reset" type="button">${esc(t("settings.reset"))}</button>
+      <button class="btn" data-close="1" type="button">${esc(t("settings.close"))}</button>
+    </footer>`,
+    { className: "settings-modal" },
+  );
+  bindSettingsDialog();
+}
+
+function bindSettingsDialog() {
+  const write = (patch) => {
+    try {
+      notifyStore.apply(patch);
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  };
+  const preview = () => {
+    const current = notifyStore.state;
+    // 试听是一次明确的手势：即使「播放提示音」关着也响 —— 人点的就是
+    // 「让我听一声」。音量 0 是「本来就没声」，不是「浏览器出不了声」：
+    // 先看音量，免得把人引到一个根本不存在的故障上。
+    if (current.volume === 0) return;
+    if (!playSound(current.tone, current.volume)) toast(t("settings.previewFailed"), "warn");
+  };
+  // 从 store 回写控件，而不是只在打开时写一次：模型也可能在这时调
+  // ui_notify_settings，弹窗里显示的值必须与真正生效的值是同一份。
+  const paint = () => {
+    const enabled = $("#notify-enabled");
+    if (!enabled) {
+      // 弹窗已经被关掉（openModal 换掉了 #modal-root）：订阅到此为止。
+      if (settingsOff) {
+        settingsOff();
+        settingsOff = null;
+      }
+      return;
+    }
+    const current = notifyStore.state;
+    enabled.checked = current.enabled;
+    $("#notify-sound").checked = current.sound;
+    $("#notify-tone").value = current.tone;
+    $("#notify-volume").value = String(current.volume);
+    $("#notify-volume-out").textContent = `${current.volume}%`;
+    $("#notify-background").checked = current.backgroundOnly;
+    $("#notify-desktop").checked = current.desktop;
+    $("#notify-preview").disabled = current.volume === 0;
+    $("#notify-desktop-hint").textContent = permissionHint(notifyPermission());
+  };
+  if (settingsOff) settingsOff();
+  settingsOff = notifyStore.subscribe(paint);
+
+  $("#notify-enabled").addEventListener("change", (event) => write({ enabled: event.target.checked }));
+  $("#notify-sound").addEventListener("change", (event) => write({ sound: event.target.checked }));
+  $("#notify-tone").addEventListener("change", (event) => {
+    write({ tone: event.target.value });
+    preview();
+  });
+  $("#notify-volume").addEventListener("input", (event) => {
+    // 拖动中只改内存、不落盘：每跳写一次 localStorage 会卡，而一次拖拽只该
+    // 落一次盘 —— 与 layout.js 的拖拽同一条规矩。
+    try {
+      notifyStore.apply({ volume: Number(event.target.value) }, { persist: false });
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  });
+  // 松手才落盘、才响：拖动过程中每一格都响一声，没人受得了。
+  $("#notify-volume").addEventListener("change", (event) => {
+    write({ volume: Number(event.target.value) });
+    preview();
+  });
+  $("#notify-preview").addEventListener("click", preview);
+  $("#notify-background").addEventListener("change", (event) =>
+    write({ backgroundOnly: event.target.checked }),
+  );
+  $("#notify-desktop").addEventListener("change", async (event) => {
+    const box = event.target;
+    if (!box.checked) {
+      write({ desktop: false });
+      return;
+    }
+    const permission = notifyPermission();
+    if (permission === "unsupported" || permission === "denied") {
+      box.checked = false;
+      toast(permissionHint(permission), "warn");
+      return;
+    }
+    // 这个勾选是**用户手势**：浏览器允许在这里弹授权框。任务完成那一刻没有
+    // 手势，所以系统通知的授权只能发生在这里。
+    let answer = permission;
+    if (permission !== "granted") {
+      try {
+        answer = await Notification.requestPermission();
+      } catch {
+        // 有的环境里 requestPermission 会直接抛：以事后的真实权限为准。
+        answer = notifyPermission();
+      }
+    }
+    if (answer !== "granted") {
+      box.checked = false;
+      // 关掉授权框拿到的是 `default`，不是 `denied`：照实说，别把人送去改一个
+      // 根本没被拒过的站点设置。
+      toast(permissionHint(answer), "warn");
+      return;
+    }
+    write({ desktop: true });
+  });
+  $("#notify-reset").addEventListener("click", () => notifyStore.reset());
+  paint();
+}
+
+/**
+ * `ui_notify_settings` 的唯一落点 —— 与设置面板共用 `notifyStore.apply`。
+ *
+ * `desktop=true` 只有在浏览器**已经允许**通知时才落地：模型调用不是用户
+ * 手势，在那条路径上弹授权框只会被静默拒绝，然后「系统通知已开启」就是
+ * 谎话。所以这里如实回 `desktopBlocked`，由能力层说给模型听。
+ */
+async function applyNotifySettings(patch = {}) {
+  if (!notifyStore) throw new Error("notification settings are not ready");
+  const request = patch && typeof patch === "object" ? patch : {};
+  // 与 layout 那条接缝同一条理由：只带字段、不给 action 就当成 set；字段名写错
+  // 由 store 当场报错（这里不过滤，否则一次「volumn=80」会静默变成 get）。
+  const fields = Object.keys(request).filter((key) => key !== "action" && request[key] !== undefined);
+  const action = request.action === undefined ? (fields.length ? "set" : "get") : request.action;
+  const withPermission = (state, desktopBlocked = "") => ({
+    ...state,
+    permission: notifyPermission(),
+    desktopBlocked,
+  });
+
+  if (action === "reset") {
+    if (fields.length) {
+      throw new Error(`notify reset: drop ${fields.join(" / ")} — reset restores every knob`);
+    }
+    return withPermission(notifyStore.reset());
+  }
+  if (action === "get") {
+    if (fields.length) throw new Error("notify get only reads: drop the fields, or use action=set");
+    // `adjusted` 属于**上一次写入**（夹过多少）：一次纯读不该重播它，否则模型
+    // 会对着一次什么都没改的读取说「你的值被调整了」。
+    return withPermission({ ...notifyStore.state, adjusted: [] });
+  }
+  if (action !== "set") {
+    throw new Error(`notify: unknown action ${String(action)} (expected get / set / reset)`);
+  }
+  if (!fields.length) {
+    throw new Error(
+      "notify set: name at least one of enabled / sound / tone / volume / backgroundOnly / desktop",
+    );
+  }
+  const next = {};
+  for (const key of fields) next[key] = request[key];
+  if (next.desktop === true) {
+    const permission = notifyPermission();
+    if (permission !== "granted") {
+      const state = notifyStore.apply({ ...next, desktop: false });
+      const blocked =
+        permission === "unsupported" || permission === "denied" ? permission : "prompt-required";
+      return withPermission(state, blocked);
+    }
+  }
+  return withPermission(notifyStore.apply(next));
+}
+
 /* ------------------------------------------------------------------ 启动 */
 
 function bindDom() {
@@ -2302,6 +2731,7 @@ function bindDom() {
 
   $("#add-agent").addEventListener("click", () => openAddDialog());
   $("#lang").addEventListener("click", () => setLang(lang === "zh" ? "en" : "zh"));
+  $("#settings").addEventListener("click", () => openSettingsDialog());
   $("#new-session").addEventListener("click", () => {
     if (state.agentId) go(`#/a/${encodeURIComponent(state.agentId)}/new`);
   });
@@ -2514,6 +2944,14 @@ async function boot() {
   } catch {
     /* no storage: follow the system preference */
   }
+  // 完成提醒的偏好。与布局同一条纪律：唯一写入口、坏存储回默认。
+  notifyStore = createNotifyStore({ storage: safeLocalStorage() });
+  // 浏览器只允许在用户手势里启动 AudioContext，而任务完成的那一刻不一定有
+  // 手势：第一次点击 / 按键时先把音频上下文预热好（失败静默 —— 没声音不等于
+  // 页面坏了）。
+  const prime = () => primeSound();
+  document.addEventListener("pointerdown", prime, { once: true });
+  document.addEventListener("keydown", prime, { once: true });
   bindDom();
   await loadSummary();
   await loadAgents().catch((error) => toast(error.message, "error"));
@@ -2538,6 +2976,10 @@ window.oacp = {
   addFiles,
   setLang,
   setTheme: applyTheme,
+  // 完成提醒：设置面板与模型共用一条写入口（notifyStore.apply），于是
+  // 「模型说改了、页面没变」在这里不可能发生。
+  notifySettings: (patch = {}) => applyNotifySettings(patch),
+  notifyDone: (info = {}) => notifyDone(info),
   /**
    * 布局：模型与人共用同一条写入口（layout.apply → CSS 变量 → localStorage）。
    * `action` 只决定「读 / 写 / 复位」，写法本身只有一份 —— 两条路迟早会

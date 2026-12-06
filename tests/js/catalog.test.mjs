@@ -52,6 +52,13 @@ function fakeHost(overrides = {}) {
         wanted: { side: 268, drawer: 400, reading: "comfortable", docked: true },
       };
     },
+    // 完成提醒接缝。默认一份「都开着、系统通知还没授权」的快照；
+    // overrides.notifySettings 可以换成「被浏览器拦下」的那一种。
+    notifySettings: async (patch) => {
+      calls.push({ notifySettings: patch });
+      if (overrides.notifySettings) return overrides.notifySettings(patch);
+      return notifySnapshot();
+    },
     confirm: async ({ title }) => {
       calls.push({ confirm: title });
       return overrides.approve;
@@ -60,10 +67,26 @@ function fakeHost(overrides = {}) {
   return { api, ui, calls };
 }
 
+/** 一份「都开着、系统通知还没授权」的宿主快照；每条测试只覆写它关心的字段。 */
+function notifySnapshot(overrides = {}) {
+  return {
+    enabled: true,
+    sound: true,
+    tone: "chime",
+    volume: 60,
+    backgroundOnly: false,
+    desktop: false,
+    permission: "default",
+    desktopBlocked: "",
+    adjusted: [],
+    ...overrides,
+  };
+}
+
 test("every declaration is a legal name with an object schema, and none repeat", () => {
   const { api, ui } = fakeHost();
   const catalog = createCatalog({ api, ui, policy: "delegate" });
-  assert.equal(catalog.declarations.length, 28);
+  assert.equal(catalog.declarations.length, 29);
   const names = catalog.declarations.map((item) => item.name);
   assert.equal(new Set(names).size, names.length, "duplicate function name");
   for (const declaration of catalog.declarations) {
@@ -80,7 +103,7 @@ test("the policy decides what is even declared", () => {
   for (const policy of ["read", "act", "all", "delegate"]) {
     sizes[policy] = createCatalog({ api, ui, policy }).declarations.length;
   }
-  assert.deepEqual(sizes, { read: 21, act: 25, all: 27, delegate: 28 });
+  assert.deepEqual(sizes, { read: 22, act: 26, all: 28, delegate: 29 });
   // Inspection is `read` by construction, not by policy: the server opens the
   // file with mode=ro + query_only, so a write fails inside SQLite.
   const read = createCatalog({ api, ui, policy: "read" }).names;
@@ -210,6 +233,228 @@ test("ui_layout says the page has no layout instead of failing with a TypeError"
   // EXECUTION_FAILED（这个目录的统一约定），所以判据在文案上：不能是
   // TypeError 那句 `ui.layout is not a function`。
   assert.match(result.parts[0].text, /this page has no layout to read/);
+  assert.doesNotMatch(result.parts[0].text, /is not a function/);
+});
+
+test("ui_notify_settings reads the completion reminder as it really is", async () => {
+  const { api, ui, calls } = fakeHost();
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  // read 档也要有它：只改这台浏览器里的偏好，不动任何数据（与 ui_layout 同理）。
+  assert.ok(catalog.names.includes("ui_notify_settings"));
+
+  const result = await catalog.execute({ name: "ui_notify_settings", arguments: {}, deadlineMs: 5000 });
+  assert.equal(result.status, "ok");
+  // 不带字段就是**读**：假宿主不管收到什么 action 都回同一份快照，不钉住这一条
+  // 的话，run 把 get 写成 set 也照样绿。
+  assert.equal(calls.find((call) => call.notifySettings)?.notifySettings.action, "get");
+  const text = result.parts[0].text;
+  assert.match(text, /enabled=true/);
+  assert.match(text, /sound=true tone=chime volume=60/);
+  assert.match(text, /backgroundOnly=false/);
+  // 没授权时说清「还差人去点一下」，而不是丢一个 desktop=false 让人猜。
+  assert.match(text, /desktop=false \(system notification: not granted yet/);
+});
+
+test("ui_notify_settings: fields without an action mean set, not a silent no-op", async () => {
+  const { api, ui, calls } = fakeHost();
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "ui_notify_settings",
+    arguments: { sound: false, tone: "bell", volume: 30 },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  const notify = calls.filter((call) => call.notifySettings).at(-1);
+  assert.ok(notify, "the tool should reach the notify seam");
+  const sent = notify.notifySettings;
+  assert.equal(sent.action, "set");
+  assert.equal(sent.sound, false);
+  assert.equal(sent.tone, "bell");
+  assert.equal(sent.volume, 30);
+  // 「不传」是**键不存在**，不是键存在而值为 undefined：控制器把显式
+  // undefined 当成写坏（notify.js 的 apply 有测试钉住），替模型补一串
+  // undefined 会把一次合法的部分修改变成一个错误的来源。
+  assert.equal("enabled" in sent, false, "未提及的字段不传，别替用户改它");
+  assert.equal("backgroundOnly" in sent, false);
+  assert.equal("desktop" in sent, false);
+
+  // 总开关也必须真的被转发：只钉住 sound/tone/volume 的话，一次把 enabled
+  // 丢掉的重构照样绿，而「关掉提醒」正是最常被用的那个开关。
+  const toggled = await catalog.execute({
+    name: "ui_notify_settings",
+    arguments: { enabled: false, backgroundOnly: true },
+    deadlineMs: 5000,
+  });
+  assert.equal(toggled.status, "ok");
+  const toggledCall = calls.filter((call) => call.notifySettings).at(-1);
+  assert.ok(toggledCall, "the tool should reach the notify seam");
+  assert.equal(toggledCall.notifySettings.enabled, false);
+  assert.equal(toggledCall.notifySettings.backgroundOnly, true);
+});
+
+test("ui_notify_settings reports a clamp the page had to make", async () => {
+  const { api, ui } = fakeHost({
+    notifySettings: () => notifySnapshot({ volume: 100, adjusted: ["volume 101 → 100"] }),
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  // 用 get：volume 在 schema 里本来就有 0~100 的边界，101 根本到不了
+  // 页面。这条要覆盖的是「页面自己夹过值」的回传路径（比如从旧存储
+  // 读回 101，或宿主侧改了范围）。
+  const result = await catalog.execute({
+    name: "ui_notify_settings",
+    arguments: {},
+    deadlineMs: 5000,
+  });
+  // 页面夹过音量：模型必须原样转述，不能照着 101 往下说。
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /adjusted: volume 101 → 100/);
+});
+
+test("ui_notify_settings says out loud that volume 0 means silence", async () => {
+  const { api, ui } = fakeHost({
+    notifySettings: () => notifySnapshot({ volume: 0 }),
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({ name: "ui_notify_settings", arguments: {}, deadlineMs: 5000 });
+  // sound=true 但音量为 0 时浏览器不会响：别让模型说「会响」。
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /volume=0 \(volume 0 = silent\)/);
+});
+
+test("ui_notify_settings reports a desktop switch the browser blocked", async () => {
+  const seen = [];
+  const { api, ui } = fakeHost({
+    notifySettings: (patch) => {
+      seen.push(patch);
+      return notifySnapshot({ permission: "denied", desktopBlocked: "denied" });
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "ui_notify_settings",
+    arguments: { desktop: true },
+    deadlineMs: 5000,
+  });
+  // 拦截发生在页面那一侧：请求本身必须如实送到接缝，否则这条测试只证明
+  // 「返回里有一句固定的话」，而不证明 desktop 真的被转发了。
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].action, "set");
+  assert.equal(seen[0].desktop, true);
+  // desktop 没落地必须说出来：模型照着"已打开"往下讲，用户会等一条永远不来的通知。
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /desktop=false/);
+  assert.match(result.parts[0].text, /desktop stayed off: the browser denied notification permission/);
+});
+
+test("ui_notify_settings explains a desktop switch nobody has granted yet", async () => {
+  const { api, ui } = fakeHost({
+    notifySettings: () => notifySnapshot({ desktopBlocked: "prompt-required" }),
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "ui_notify_settings",
+    arguments: { desktop: true },
+    deadlineMs: 5000,
+  });
+  // 最常见的路径：从没打开过设置面板的人。这句话会被模型原样转述。
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /desktop=false/);
+  assert.match(result.parts[0].text, /desktop stayed off: notification permission was not granted yet/);
+});
+
+test("ui_notify_settings reports a desktop switch that landed", async () => {
+  const { api, ui } = fakeHost({
+    notifySettings: () => notifySnapshot({ desktop: true, permission: "granted" }),
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "ui_notify_settings",
+    arguments: { desktop: true },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /desktop=true \(system notification: granted\)/);
+  assert.doesNotMatch(result.parts[0].text, /desktop stayed off/);
+});
+
+test("ui_notify_settings reset forwards reset and restores everything", async () => {
+  // 复位之前是一份被改过的偏好；宿主只在真的收到 reset 时才回默认值 ——
+  // 工具要是把 reset 写丢了，回话里读到的还是这份旧值，测试就会红。
+  const { api, ui, calls } = fakeHost({
+    notifySettings: (patch) =>
+      patch.action === "reset"
+        ? notifySnapshot()
+        : notifySnapshot({ sound: false, tone: "bell", volume: 10 }),
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "ui_notify_settings",
+    arguments: { action: "reset" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  const resetCall = calls.filter((call) => call.notifySettings).at(-1);
+  assert.ok(resetCall, "the tool should reach the notify seam");
+  assert.equal(resetCall.notifySettings.action, "reset");
+  // 复位必须回的是默认值，而不是复位前的残留。
+  assert.match(result.parts[0].text, /enabled=true/);
+  assert.match(result.parts[0].text, /sound=true tone=chime volume=60/);
+});
+
+test("ui_notify_settings refuses get-with-fields, reset-with-fields and an empty set", async () => {
+  const { api, ui, calls } = fakeHost();
+  const catalog = createCatalog({ api, ui, policy: "read" });
+
+  const get = await catalog.execute({
+    name: "ui_notify_settings",
+    arguments: { action: "get", volume: 10 },
+    deadlineMs: 5000,
+  });
+  assert.equal(get.status, "error");
+  assert.match(get.parts[0].text, /action=get only reads/);
+
+  const reset = await catalog.execute({
+    name: "ui_notify_settings",
+    arguments: { action: "reset", sound: true },
+    deadlineMs: 5000,
+  });
+  assert.equal(reset.status, "error");
+  assert.match(reset.parts[0].text, /reset ignores the other fields/);
+
+  const empty = await catalog.execute({
+    name: "ui_notify_settings",
+    arguments: { action: "set" },
+    deadlineMs: 5000,
+  });
+  assert.equal(empty.status, "error");
+  assert.match(empty.parts[0].text, /needs at least one of/);
+
+  assert.equal(calls.find((call) => call.notifySettings), undefined, "报错了就不该已经改过偏好");
+});
+
+test("ui_notify_settings refuses an unknown tone before it reaches the page", async () => {
+  const { api, ui, calls } = fakeHost();
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const bad = await catalog.execute({
+    name: "ui_notify_settings",
+    arguments: { tone: "ding" },
+    deadlineMs: 5000,
+  });
+  assert.equal(bad.status, "error");
+  assert.equal(bad.reason, "ARGUMENTS_INVALID");
+  // execute 在 run 之前就拒了：坏音色不能已经到过页面。
+  assert.equal(calls.find((call) => call.notifySettings), undefined, "a rejected tone must not reach the page");
+});
+
+test("ui_notify_settings says the page has no preferences instead of a TypeError", async () => {
+  const { api, ui } = fakeHost();
+  // 真正模拟「宿主没有这条接缝」：key 不存在才会走到 typeof 守卫，
+  // 而不是一条只会返回 null 的函数（后者连守卫被删掉都测不出）。
+  delete ui.notifySettings;
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({ name: "ui_notify_settings", arguments: {}, deadlineMs: 5000 });
+  assert.equal(result.status, "error");
+  assert.match(result.parts[0].text, /this page has no notification settings to read/);
   assert.doesNotMatch(result.parts[0].text, /is not a function/);
 });
 

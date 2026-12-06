@@ -124,6 +124,13 @@ a { color: inherit; text-decoration: none; }
   letter-spacing: .01em;
 }
 
+/* 版本号与「设置」共用右上角：设置是全局的，不该挤进底部那排按钮里。 */
+.side-top-right {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
 .version {
   font-size: 11px;
   color: var(--muted);
@@ -579,6 +586,96 @@ a { color: inherit; text-decoration: none; }
 
 .kv dt { color: var(--muted); margin: 0; }
 .kv dd { margin: 0; overflow-wrap: anywhere; }
+
+/* ------------------------------------------------------------------ 设置 */
+
+/* 短视口（横屏手机、放大过的桌面）里这个弹窗比窗口高：弹窗自己限高并做纵向
+   flex，只让设置项区域滚动，footer 与关闭按钮仍然在视野里 —— 否则人被锁在
+   `body { overflow: hidden }` 的弹窗里，连关都关不掉。不写固定的 220px：
+   标题 / 说明 / footer 一旦换行变高，那个魔数就不够用了。 */
+.modal.settings-modal {
+  max-height: calc(100vh - 40px);
+  display: flex;
+  flex-direction: column;
+}
+
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0 2px;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.setting {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 复选框自己会与文字基线错开；顶边对齐到第一行。 */
+.setting input[type="checkbox"] {
+  margin: 2px 0 0;
+  flex: none;
+  accent-color: var(--accent);
+}
+
+.setting-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.setting-main label {
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+}
+
+.setting .hint { margin: 0; }
+
+.setting-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.setting-row label {
+  flex: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.setting-row select {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.setting-row input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  accent-color: var(--accent);
+}
+
+.setting-row output {
+  flex: none;
+  width: 40px;
+  text-align: right;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
 
 /* ------------------------------------------------------------------ toast */
 

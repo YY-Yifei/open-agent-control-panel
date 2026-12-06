@@ -6,6 +6,33 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The panel now tells you when a task finishes — and the reminder has settings of its
+  own.** A conversation that goes `working → done` raises an in-page toast and, if asked,
+  plays a short sound; the assistant drawer's completed turns go through the same entry
+  point instead of a second copy of the rule — but only while the page is in the
+  background, because an answer you are already watching does not need to chime as well.
+  The sound is synthesised with WebAudio from a three-tone table in `web/notify.js`
+  (chime / bell / blip), so there is no binary asset to miss and no build step to run. A
+  new **Settings** dialog (top-right of the sidebar) switches the reminder off entirely,
+  mutes the sound, picks the tone, sets the volume with a live preview, and restricts
+  reminders to when the page is in the background. System notifications are a separate
+  switch and are only requested from the dialog's own click: a permission prompt at
+  completion time has no user gesture and would be silently denied, so the switch only
+  lands once the browser has already granted it.
+- **`ui_notify_settings`** (read tier, like `ui_layout`: it writes browser preferences,
+  not data) gives the assistant the same switch — "太吵了，关掉提示音" now has an answer
+  in the drawer. It reports the effective values, including a `desktop stayed off` line
+  when the browser has not granted notifications: the model must not tell the user
+  "system notifications are on" when they are not.
+- Preferences live under `oacp.notify.v1` with the layout's two-layer discipline: a
+  tolerant read (one broken field falls back on its own, the rest of the choice survives)
+  and a strict write (an unknown field, a string where a boolean belongs, or an unknown
+  tone is an error rather than a silent no-op). The judgement itself — `working → done`,
+  never `canceled` or `failed` — is a pure function pinned by `tests/js/notify.test.mjs`,
+  next to the store, the volume clamp and the note schedule.
+
 ## [0.13.0] — 2026-12-01
 
 ### Fixed

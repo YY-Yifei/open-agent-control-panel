@@ -203,7 +203,7 @@ stateless 下每轮必须自带 `history`。存浏览器，后端零改动，**v
 
 ---
 
-## 4. 能力目录（声明 25 + 隐藏 1）
+## 4. 能力目录（声明 26 + 隐藏 1）
 
 命名全部合协议正则 `^[a-z][a-z0-9_]{0,63}$`。
 
@@ -212,15 +212,19 @@ stateless 下每轮必须自带 `history`。存浏览器，后端零改动，**v
 > 2026-11-16 增补 `ui_layout`（read 档，柔性布局：对话栏三档 + 左右栏可拖 + 停靠），
 > 故为 25 声明。它不是「新能力」而是**补一个只活在人的手势里的能力** ——
 > 拖侧栏以前只有手能做，模型永远做不到（见 §4.5 第 2 条）。
+> 2026-12-06 增补 `ui_notify_settings`（read 档，任务完成提醒的偏好：提醒 / 音效 /
+> 音色 / 音量 / 只在后台 / 系统通知），故为 26 声明。同上一条：设置面板是人的手势，
+> 而「太吵了，关掉提示音」这句话只能由模型接住 —— 只活在面板里的偏好，模型永远改不了。
 > §3 D6 里记的 22 是**首版决策的原始记录**，保留原样，不回改写历史。
 
-### 4.1 前端原生（12 个：11 read + 1 act）—— 只有浏览器能做
+### 4.1 前端原生（13 个：12 read + 1 act）—— 只有浏览器能做
 
 | function | 参数 | 做什么 |
 |---|---|---|
 | `ui_theme` | `theme: light\|dark\|auto` | 切主题（写 `data-theme` + `localStorage`） |
 | `ui_lang` | `lang: zh\|en` | 切界面语言（复用现有 `setLang`） |
 | `ui_layout` | `action: get\|set\|reset`, `reading: comfortable\|wide\|full`, `sidebar: 200~480`, `drawer: 320~640`, `docked: bool` | **布局**：对话栏 760 / 1100 / 占满，左栏与助手栏可拖，助手停靠（挤主区）或浮层（盖主区）。返回值里的 `adjusted=` 说明「你要 900px，实际 480px」—— 模型必须照着**实际**值说话 |
+| `ui_notify_settings` | `action: get\|set\|reset`, `enabled`, `sound`, `tone: chime\|bell\|blip`, `volume: 0~100`, `backgroundOnly`, `desktop` | **任务完成提醒的偏好**：是否提醒、音效开关、音色、音量、只在页面在后台时提醒、系统通知。`desktop=true` 只有浏览器**已授权**通知时才落地；还没授权时如实回 `desktop stayed off: …`，绝不假装打开（模型调用不是用户手势，在那条路径上弹授权框只会被静默拒绝） |
 | `ui_notify` | `title, body` | **系统通知**（Notification API；未授权则请求一次；被拒回 `NOTIFICATION_DENIED`） |
 | `ui_toast` | `text, level: ok\|warn\|error` | 页内提示（复用现有 `toast`） |
 | `ui_open` | `kind: agent\|session, id` | 路由跳转（走现有 `go()`） |
@@ -292,8 +296,8 @@ police 的一直是「**会不会动数据**」，不是「会不会动像素」
 | `panel_send_message` | 不是删掉，是**默认不声明**（§4.3） | 0 行，改策略 |
 
 `--agent-policy` 决定**声明期就减面**：`read` 策略下，act 与 destroy 根本不出现在
-declare 里。四档：`read`（11+10=21）/ `act`（+4=25，默认；3 个 `panel_*` + 1 个 `ui_attach`）/
-`all`（+2=27）/ `delegate`（+1=28，首版不默认声明）。
+declare 里。四档：`read`（12+10=22）/ `act`（+4=26，默认；3 个 `panel_*` + 1 个 `ui_attach`）/
+`all`（+2=28）/ `delegate`（+1=29，首版不默认声明）。
 
 ### 4.5 准入判据：一个页面功能该不该也成为一个 function
 

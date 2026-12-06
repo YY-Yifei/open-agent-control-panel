@@ -18,6 +18,7 @@ import { AgentClient, reconnectDelay } from "./client.js";
 import { createCatalog } from "./catalog.js";
 import { createTabLock } from "./tablock.js";
 import { escapeHtml, renderMarkdown } from "../md.js";
+import { SOUND_NAMES } from "../notify.js";
 
 const LOG_KEY = "oacp.agent.log";
 /** Mirrors app.js's `API`: this file had the base path spelled out three times. */
@@ -65,6 +66,10 @@ export const INSTRUCTIONS = `你是「智能体面板」的内置助手。你可
    表格/代码用 reading=wide，宽表/diff 用 full；
    助手挡字用 docked=true。返回值里的 adjusted 是「夹过的」说明——必须照着
    实际生效的值说话，不要重复你请求的数字。
+9. 用户嫌提示音太吵、要关掉、或想在任务完成时被提醒时，用 ui_notify_settings：
+   直接带字段 set（例如 sound=false、backgroundOnly=true、volume=30）。
+   返回值里的 desktop= 与 permission 才是真正生效的情况——浏览器还没允许通知时
+   如实说「需要你在设置面板里允许通知」，不要说已经打开。音色只有 ${SOUND_NAMES.join(" / ")}。
 
 回答用用户的语言，简短，先结论后依据。`;
 
@@ -379,6 +384,10 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
     // 写 localStorage。于是「模型改的」与「人拖的」是同一条路，不会分叉成
     // 「模型说改了、页面没变」。
     layout: (patch) => (typeof host.setLayout === "function" ? host.setLayout(patch) : null),
+    // 完成提醒的偏好与设置面板共用一条写入口（页面那侧的 notifyStore.apply）：
+    // 模型改的与人改的是同一份，不会分叉成「模型说关了、页面还在响」。
+    notifySettings: (patch) =>
+      typeof host.notifySettings === "function" ? host.notifySettings(patch) : null,
     toast: (text, level) => host.toast(text, level),
     draft: (text, mode = "append") => {
       const input = el("#input");
@@ -638,6 +647,9 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
         setBusy(false);
         if (status === "completed" && text) {
           recordTurn(text);
+          // 这一轮成功了。该不该真的提醒（开关、音量、是不是只在后台）由页面的
+          // notify.js 判 —— 抽屉只报告「助手这边完成了」，不自己写第二套判据。
+          if (typeof host.notifyDone === "function") host.notifyDone({ source: "agent", text });
         } else if (status === "cancelled") {
           append("note", host.t("agent.cancelled"));
         } else if (status === "failed") {
