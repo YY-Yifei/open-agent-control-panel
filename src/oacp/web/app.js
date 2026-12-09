@@ -34,6 +34,14 @@ import { esc } from "./html.js";
 import { fillPending, pendingNode, progressKey } from "./progress.js";
 // 一条回答的用时怎么念：会话与助手抽屉共用这一份（单位词仍在 DICT 里）。
 import { formatDuration } from "./duration.js";
+// 「这一下点在外面了吗」只有一份判据（modal.js）：对话框是遮罩的子节点，
+// 用 closest("[data-close]") 找关闭处，会把面板里的每一次点击都算成点在外面。
+import {
+  BACKDROP_SELECTOR,
+  LIGHTBOX_BACKDROP_SELECTOR,
+  isOutsideClick,
+  pressedTarget,
+} from "./modal.js";
 // 「任务完成提醒」的偏好、判据与音效只在 notify.js 里定义一份：设置面板、轮询
 // 与助手抽屉共用它，于是「模型说关了、页面还在响」没有第二条路。
 import {
@@ -1655,6 +1663,8 @@ async function openPreview(items, index) {
   // 打开前记住焦点，关闭时还回去：键盘用户不该被扔回页面顶部。
   if (!LIGHTBOX.opener) LIGHTBOX.opener = document.activeElement;
   document.body.classList.add("lightbox-open");
+  // 灯箱也是弹层：换掉 shell 之前先把按下点收掉，否则它活到下一个弹层里。
+  resetPress();
   root.innerHTML = lightboxShell(file);
   const body = root.querySelector(".lightbox-body");
   const close = root.querySelector(".lightbox-close");
@@ -1857,6 +1867,7 @@ function closePreview() {
   LIGHTBOX.part = null;
   LIGHTBOX.html = "";
   LIGHTBOX.view = "source";
+  resetPress();
   root.innerHTML = "";
   document.body.classList.remove("lightbox-open");
   const opener = LIGHTBOX.opener;
@@ -2285,8 +2296,9 @@ function openModal(html, { className = "" } = {}) {
   const pending = confirmCanceller;
   confirmCanceller = null;
   if (pending) pending();
+  resetPress();
   const classes = className ? `modal ${className}` : "modal";
-  root.innerHTML = `<div class="modal-backdrop" data-close="1">
+  root.innerHTML = `<div class="modal-backdrop" data-backdrop="1">
     <div class="${classes}" role="dialog" aria-modal="true">${html}</div>
   </div>`;
   document.body.style.overflow = "hidden";
@@ -2299,9 +2311,43 @@ function openModal(html, { className = "" } = {}) {
 //: user and still be pending to the model — for up to its 120s timeout.
 let confirmCanceller = null;
 
+//: pointerdown 的落点，`{ id, target }`。拖音量滑块拖出面板、松手落在遮罩上时，
+//: click 的落点是按下点与松开点的**公共祖先** —— 正是遮罩。只看 click 就会把
+//: 「滑块的松手」当成「点外面」，一段操作做到一半面板被抽走。判据在 modal.js。
+//:
+//: 带 pointerId，并且记下最后抬起的那一次：click 本身不带 pointerId，只能
+//: 靠「最后一次 pointerup」把它绑到某一次按下。多指时手指 A 按在面板里、手指 B
+//: 按下遮罩会覆盖 pressedOn，A 拖出面板松手时 click 的落点是公共祖先（遮罩）——
+//: 不比对 id 就会拿 B 的落点判成「点外面」，面板被误关。
+//: 它不需要定时器 —— 被下一次 pointerdown 覆盖、被 click 取走，就够干净了；
+//: 靠事件时序（pointerup 的清空早于 click）反而会在触摸上失效。
+let pressedOn = null;
+
+//: 最近一次 pointerup 的 pointerId。click 与它比对，绑不上就当「没记录」。
+let releasedId = null;
+
+//: 最近一次 pointerup 的落点。判据要求它也在遮罩上 —— 从遮罩按下、拖进面板
+//: 松手时 click 的落点同样是公共祖先（遮罩），只看按下点会误关。
+let releasedOn = null;
+
+/**
+ * 清掉「这一次点击属于哪一次按下」的暂存。
+ *
+ * **所有会拆掉弹层的路径都要调**：`openModal()` / `closeModal()`（替换或清空
+ * `#modal-root`）、`openPreview()` / `closePreview()`（替换或清空灯箱的 shell）。
+ * 漏一处，一个针对旧弹层的按下点就会活到下一个弹层里，它的 `target` 还指着
+ * 已被摘掉的 DOM 子树。「按下点不活过它所属的弹窗」这个不变量只靠这一个函数守住。
+ */
+function resetPress() {
+  pressedOn = null;
+  releasedId = null;
+  releasedOn = null;
+}
+
 function closeModal() {
   const cancel = confirmCanceller;
   confirmCanceller = null;
+  resetPress();
   $("#modal-root").innerHTML = "";
   document.body.style.overflow = "";
   if (cancel) cancel();
@@ -2836,7 +2882,46 @@ function bindDom() {
     }
   });
 
+  // 按下点记录器：capture 阶段，赶在面板里任何控件自己处理之前拿到它。
+  document.addEventListener(
+    "pointerdown",
+    (event) => {
+      pressedOn = { id: event.pointerId, target: event.target };
+    },
+    true,
+  );
+  // 只有 pointercancel 要立刻清：那之后**必定**没有 click（拖到一半被系统取消、
+  // 触屏手势被接管）。pointerup 不能清 —— 它的 click 未必与本事件同一个 task：
+  // 鼠标是 pointerup → mouseup → click 一口气派发，触摸 tap 的 click 却由浏览器
+  // 的 tap 管线生成，可能落在更晚的 task 里。用 setTimeout 赌「同一轮」在触摸上
+  // 会赌输，那时落点已空，于是**手机上点遮罩不关窗** —— 正是这次要修的那条路。
+  // 留着也不串味：它会被下一次 pointerdown 覆盖、被 click 取走，且带着 pointerId。
+  document.addEventListener(
+    "pointercancel",
+    (event) => {
+      if (pressedOn && pressedOn.id === event.pointerId) pressedOn = null;
+    },
+    true,
+  );
+  // 哪一根手指刚抬起。click 用它与 pressedOn.id 比对 —— 绑不上就不采信。
+  document.addEventListener(
+    "pointerup",
+    (event) => {
+      releasedId = event.pointerId;
+      releasedOn = event.target;
+    },
+    true,
+  );
+
   document.addEventListener("click", (event) => {
+    // 这一次点击对应的是哪一次按下。配对规则在 modal.js（pressedTarget）：
+    // 键盘触发、没记过落点、多指借了别人的落点，都会得到 null —— 那时按
+    // 「没记录」处理，失败方向是**不关**。取走即清，落点不会被第二次点击复用。
+    const pressed = pressedTarget(event.detail, pressedOn, releasedId);
+    // 抬起点也要在清空**之前**取走 —— 判据读的是 `releasedOn`，先清再读就永远是
+    // null，「两头都在遮罩上」不成立，正常的点遮罩也关不掉（真机探针抓到的）。
+    const released = releasedOn;
+    resetPress();
     // 灯箱先于弹窗：它的根节点与 #modal-root 是两个，谁也不该被对方关掉。
     const preview = event.target.closest("[data-preview]");
     if (preview) {
@@ -2849,9 +2934,16 @@ function bindDom() {
       openPreview(items, index);
       return;
     }
+    if (event.target.closest("[data-lightbox-close]")) {
+      closePreview();
+      return;
+    }
+    // 灯箱与弹窗共用同一条判据（modal.js）。这里原先自己写了一份
+    // `event.target === closest(".lightbox-backdrop")`：它只解决了「后代不算」，
+    // 没解决「在预览里按下、松手落在遮罩上」—— 同一个手势在灯箱里照样把预览
+    // 抽走。两种弹层共用一份判据，行为才不会分叉。
     if (
-      event.target.closest("[data-lightbox-close]") ||
-      event.target === event.target.closest(".lightbox-backdrop")
+      isOutsideClick(event.target, event.target.closest(LIGHTBOX_BACKDROP_SELECTOR), pressed, released)
     ) {
       closePreview();
       return;
@@ -2869,6 +2961,14 @@ function bindDom() {
     // 只切视图，不重取字节：切换按钮永远不触发网络请求。
     if (event.target.closest("[data-lightbox-view]")) {
       togglePreviewView();
+      return;
+    }
+    // 点遮罩空白处才关。判据在 modal.js：遮罩是对话框的**父节点**，用
+    // closest("[data-close]") 找关闭处会把面板里的每一次点击都认成点在外面
+    // （设置面板里点一下复选框，整个面板就没了）。`data-close` 现在只属于
+    // 显式关闭按钮 —— 这里先看遮罩，再看按钮，两者不共用一条判据。
+    if (isOutsideClick(event.target, event.target.closest(BACKDROP_SELECTOR), pressed, released)) {
+      closeModal();
       return;
     }
     const close = event.target.closest("[data-close]");

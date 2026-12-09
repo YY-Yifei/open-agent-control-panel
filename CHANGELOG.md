@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- **Clicking anything inside a dialog no longer closes it.** The settings panel was the
+  first dialog that needs more than one click — and it closed on the very first one: a
+  checkbox, the tone dropdown, the volume slider, the preview button, all of them made
+  the panel vanish. The fault was not in the panel but in the rule every dialog shares:
+  the backdrop carried `data-close="1"`, the dialog is its **child**, and the page closed
+  a dialog whenever `closest("[data-close]")` found something — so a click on any control
+  walked up the ancestor chain, found the backdrop, and read as "clicked outside". The
+  same misfire has been latent since 2026-11 in every dialog (rename, add agent, token
+  prompt, the assistant's confirmation); those only get away with it because one click
+  there submits or closes anyway. The judgement now lives in one place, `web/modal.js`,
+  and asks the question that cannot be fooled — *is the click target the backdrop
+  itself?* — together with where the press started, so dragging the volume slider out of
+  the panel and releasing over the backdrop no longer yanks the panel away mid-drag.
+  `data-close` stays with the explicit Cancel / Close buttons, where the nearest
+  `<button>` really is that button; a source guard keeps it off containers, and the
+  behaviour is pinned in `tests/js/modal.test.mjs`.
+
 ## [0.15.0] — 2026-12-06
 
 ### Added
