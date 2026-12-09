@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.16.0] — 2026-12-09
+
 ### Fixed
 
 - **Clicking anything inside a dialog no longer closes it.** The settings panel was the
