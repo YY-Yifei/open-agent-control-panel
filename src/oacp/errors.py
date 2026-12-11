@@ -155,6 +155,19 @@ TEXTS: dict[str, dict[str, str]] = {
         "zh": "无法以只读方式打开面板数据库：{reason}",
         "en": "the panel database could not be opened read-only: {reason}",
     },
+    # DingTalk. The channel runs on two credentials and one bound agent; naming
+    # the one that is missing is the difference between a fixable field and a
+    # form that refuses to save for no stated reason.
+    "dingtalk_incomplete": {
+        "zh": "钉钉渠道还缺：{fields}",
+        "en": "the DingTalk channel is still missing: {fields}",
+    },
+    # Cards. A card is built from a template, and the card API refuses an empty
+    # id — so this is a reply that could never be delivered, not a preference.
+    "dingtalk_card_no_template": {
+        "zh": "用卡片回复要先填卡片模版 ID（在钉钉卡片平台建一张 AI 卡片）",
+        "en": "card replies need a template id (build an AI card on DingTalk's card platform)",
+    },
 }
 
 

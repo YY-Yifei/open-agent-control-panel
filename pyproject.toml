@@ -48,6 +48,10 @@ dev = [
 # bearer token. Every other path — including a token-free aaas — works
 # without it, so it is an extra rather than a dependency.
 agent = ["websockets>=13"]
+# The DingTalk channel runs on Stream mode, which is a WebSocket client. Without
+# this extra the settings dialog says it is not installed and how to install it,
+# rather than failing at connect time with an ImportError nobody can see.
+dingtalk = ["websockets>=13"]
 
 [project.scripts]
 oacp = "oacp.cli:main"

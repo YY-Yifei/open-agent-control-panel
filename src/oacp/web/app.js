@@ -242,7 +242,7 @@ const DICT = {
     // 任务完成提醒。文案在页面这一层选：notify.js 只存偏好与判据，不写字。
     "settings.open": "设置",
     "settings.title": "设置",
-    "settings.sub": "这些偏好只存在这台浏览器里，不会同步到别处。",
+    "settings.sub": "提醒偏好只存在这台浏览器；钉钉渠道存在服务端，换个浏览器也还在。",
     "settings.enabled": "任务完成时提醒我",
     "settings.enabled.hint": "提醒是页面里的一行提示；音效与系统通知在下面单独开关。",
     "settings.sound": "播放提示音",
@@ -262,6 +262,32 @@ const DICT = {
     "settings.reset": "恢复默认",
     "settings.close": "关闭",
     "settings.previewFailed": "这个浏览器出不了声（没有可用的 AudioContext）",
+    "settings.dingtalk": "钉钉",
+    "settings.dingtalk.sub": "面板把钉钉消息转给智能体，再把回答发回去；对话就长在会话列表里。",
+    "settings.dingtalk.clientId": "Client ID",
+    "settings.dingtalk.clientSecret": "Client Secret",
+    "settings.dingtalk.secret.kept": "已保存，留空不改",
+    "settings.dingtalk.agent": "转给",
+    "settings.dingtalk.agent.none": "（不绑定）",
+    "settings.dingtalk.enabled": "启用钉钉渠道",
+    "settings.dingtalk.card": "用卡片回复",
+    "settings.dingtalk.card.hint": "卡片能显示 Markdown，还能在回答出来之前先说「处理中」。要先在钉钉卡片平台建一张 AI 卡片。",
+    "settings.dingtalk.cardTemplate": "卡片模版 ID",
+    "settings.dingtalk.save": "保存",
+    "settings.dingtalk.saved": "钉钉设置已保存",
+    "settings.dingtalk.commands": "在钉钉里发 /list 看智能体，/use 名字 换一个。",
+    "settings.dingtalk.install": "这一节要 websockets：pip install \"open-agent-control-panel[dingtalk]\"",
+    "settings.dingtalk.unreadable": "没读到服务端的钉钉设置。为了不误清掉已经存好的配置，这一节先不显示表单。",
+    "settings.dingtalk.retry": "重试",
+    "settings.dingtalk.state.off": "未启用",
+    "settings.dingtalk.state.incomplete": "还缺几项",
+    "settings.dingtalk.state.connecting": "正在连钉钉…",
+    "settings.dingtalk.state.online": "已连上钉钉，消息会转给绑定的智能体",
+    "settings.dingtalk.state.error": "连不上，过一会儿自己重试",
+    "settings.dingtalk.state.denied": "钉钉拒绝了这组凭据",
+    "settings.dingtalk.state.unsupported": "缺少 websockets，连不上",
+    "settings.dingtalk.state.unknown": "状态未知：刚没读到面板的状态",
+    "settings.dingtalk.loading": "正在读取服务端的设置…",
     "notify.done": "「{title}」已完成",
     "notify.done.title": "任务已完成",
     "notify.agent.done": "助手已回答",
@@ -436,7 +462,7 @@ const DICT = {
       "No progress from this turn — the panel token is wrong; press Stop or reload the page to be asked for it",
     "settings.open": "Settings",
     "settings.title": "Settings",
-    "settings.sub": "These preferences live in this browser only — nothing is synced.",
+    "settings.sub": "Notification preferences live in this browser; the DingTalk channel is stored on the server.",
     "settings.enabled": "Tell me when a task finishes",
     "settings.enabled.hint":
       "The reminder is an in-page toast; sound and system notifications are separate switches below.",
@@ -459,6 +485,32 @@ const DICT = {
     "settings.reset": "Restore defaults",
     "settings.close": "Close",
     "settings.previewFailed": "This browser cannot play a sound (no AudioContext)",
+    "settings.dingtalk": "DingTalk",
+    "settings.dingtalk.sub": "The panel forwards DingTalk messages to an agent and sends the answer back; the conversation lives in the session list.",
+    "settings.dingtalk.clientId": "Client ID",
+    "settings.dingtalk.clientSecret": "Client Secret",
+    "settings.dingtalk.secret.kept": "saved — leave blank to keep it",
+    "settings.dingtalk.agent": "Forward to",
+    "settings.dingtalk.agent.none": "(none)",
+    "settings.dingtalk.enabled": "Enable the DingTalk channel",
+    "settings.dingtalk.card": "Reply with cards",
+    "settings.dingtalk.card.hint": "A card renders Markdown and can say \u201cworking\u201d before the answer exists. Build an AI card on DingTalk's card platform first.",
+    "settings.dingtalk.cardTemplate": "Card template ID",
+    "settings.dingtalk.save": "Save",
+    "settings.dingtalk.saved": "DingTalk settings saved",
+    "settings.dingtalk.commands": "In DingTalk, send /list to see the agents and /use <name> to switch.",
+    "settings.dingtalk.install": "This section needs websockets: pip install \"open-agent-control-panel[dingtalk]\"",
+    "settings.dingtalk.unreadable": "Could not read the DingTalk settings from the server. The form stays hidden so a save cannot wipe what is stored.",
+    "settings.dingtalk.retry": "Retry",
+    "settings.dingtalk.state.off": "Not enabled",
+    "settings.dingtalk.state.incomplete": "Missing a field or two",
+    "settings.dingtalk.state.connecting": "Connecting to DingTalk…",
+    "settings.dingtalk.state.online": "Connected — messages go to the bound agent",
+    "settings.dingtalk.state.error": "Not connected; retrying shortly",
+    "settings.dingtalk.state.denied": "DingTalk refused these credentials",
+    "settings.dingtalk.state.unsupported": "websockets is missing, so it cannot connect",
+    "settings.dingtalk.state.unknown": "Unknown: the panel did not answer for the status",
+    "settings.dingtalk.loading": "Reading the server settings…",
     "notify.done": "“{title}” is done",
     "notify.done.title": "Task finished",
     "notify.agent.done": "The assistant has answered",
@@ -2583,8 +2635,202 @@ function permissionHint(permission) {
 // 设置弹窗对偏好 store 的订阅。弹窗被 openModal 换掉之后，订阅自己退场
 // （`paint` 找不到控件就 unsubscribe），不会留着去碰一个不存在的 DOM。
 let settingsOff = null;
+//: 钉钉那一节的状态刷新器。弹窗没了（`paint` 找不到节点）就自己退场 ——
+//: 与上面那条订阅同一条纪律：不留一个定时器去碰已经不存在的 DOM。
+let dingTalkTimer = null;
+//: 一次轮询还飞在路上。`fetch` 没有超时，不挡一下就会每 3 秒叠一个请求。
+let dingTalkBusy = false;
+//: 轮询间隔与单次上限。不设上限的话，一个永不返回的请求会把 `dingTalkBusy` 一直
+//: 卡在 true，状态行从此冻在最后一个值上 —— 而这一行的全部意义就是说真话。
+const DINGTALK_POLL_MS = 3000;
+const DINGTALK_POLL_TIMEOUT_MS = 5000;
+//: 每次保存 +1。保存之前发出的轮询，回来时读到的是旧凭据的状态，不许再画。
+let dingTalkGen = 0;
 
-function openSettingsDialog() {
+/** 收掉状态刷新器：弹窗没了，就不该再有一个定时器去碰已经不存在的 DOM。 */
+function stopDingTalkTimer() {
+  if (dingTalkTimer) {
+    clearInterval(dingTalkTimer);
+    dingTalkTimer = null;
+  }
+}
+
+/** 一次钉钉请求的上限。读设置与轮询共用一份 —— 两处各写一份，迟早会漂。 */
+function dingTalkSignal() {
+  return typeof AbortSignal !== "undefined" && AbortSignal.timeout
+    ? AbortSignal.timeout(DINGTALK_POLL_TIMEOUT_MS)
+    : undefined;
+}
+
+//: 服务端可能给出的状态。两边各写一份会漂，问一句「这是不是一个已知状态」时，
+//: 文本与颜色又各写一遍，就会漂第二次。
+const DINGTALK_STATES = ["off", "incomplete", "connecting", "online", "error", "denied", "unsupported"];
+
+/** 服务端状态 → 这里认得的那个键；不认得的一律归到 `unknown`。文本与颜色共用它。 */
+function dingTalkStateKey(status) {
+  const state = String((status && status.state) || "off");
+  return DINGTALK_STATES.includes(state) ? state : "unknown";
+}
+
+/**
+ * 钉钉渠道的一条状态 → 一句人话。
+ *
+ * 状态名是服务端定的（`oacp.channels.dingtalk` 里的常量），这里只负责翻译：
+ * 两边各写一份句子，迟早出现「弹窗说在线、实际在报错」。原因要带出来 ——
+ * 「连不上」和「凭据被拒」是两件事，人要改的地方也不同。
+ */
+function dingTalkStateText(status) {
+  const detail = String((status && status.detail) || "");
+  // 服务端将来多一个状态时，说「连不上」是假话 —— 未知就说未知。
+  const key = dingTalkStateKey(status);
+  let text = t(`settings.dingtalk.state.${key}`);
+  // 标点是语言的一部分：英文界面里不该出现全角括号与全角冒号。
+  const wrap = (value) => (lang === "zh" ? `（${value}）` : ` (${value})`);
+  if (detail && (key === "error" || key === "denied")) text += wrap(detail);
+  else if (detail && key === "incomplete") text += (lang === "zh" ? "：" : ": ") + detail;
+  return text;
+}
+
+/** 把一条状态画到面板上；节点不在 = 弹窗已经关了，顺手收掉定时器。 */
+function paintDingTalk(data) {
+  const line = $("#dingtalk-status");
+  if (!line) {
+    stopDingTalkTimer();
+    return;
+  }
+  const status = (data && data.status) || { state: "off" };
+  // 与句子里用的是同一个归一化：文字说「未知」时，颜色也得是「未知」的，否则
+  // 一个方言般的新状态会同时得到一句「未知」和一种「正常」的颜色。
+  line.dataset.state = dingTalkStateKey(status);
+  line.textContent = dingTalkStateText(status);
+}
+
+/**
+ * 设置面板里的「钉钉」一节：三个字段 + 一个开关，其余都是只读的。
+ *
+ * 它不属于上面那半「只存在这台浏览器」的偏好 —— 这三样存在服务端（与数据库
+ * 同目录的 `dingtalk.json`），换浏览器也还在，所以副标题也跟着改了。
+ */
+function dingTalkSection(data) {
+  // `undefined` = 还在读。这时**不画输入框**：一个空表单被点一下保存，就会真的
+  // 把服务端的配置清掉。画成「读取中」，读回来之后整节替换。
+  if (data === undefined) {
+    return `
+      <section id="dingtalk-section" data-loading="1">
+        <h3 class="section-title">${esc(t("settings.dingtalk"))}</h3>
+        <p class="hint">${esc(t("settings.dingtalk.loading"))}</p>
+      </section>`;
+  }
+  // `null` = 读不到。这时**不画表单**：一张空表单被点一下保存，就会把服务端的
+  // clientId、绑定和启用开关一起清掉 —— 一次网络抖动不该让人重新配一遍。
+  if (data === null) {
+    return `
+      <section id="dingtalk-section" data-loading="0">
+        <h3 class="section-title">${esc(t("settings.dingtalk"))}</h3>
+        <p class="hint">${esc(t("settings.dingtalk.unreadable"))}</p>
+        <div class="settings-actions">
+          <button class="btn sm ghost" id="dingtalk-retry" type="button">${esc(t("settings.dingtalk.retry"))}</button>
+        </div>
+      </section>`;
+  }
+  const settings = (data && data.settings) || {};
+  const available = data.available !== false;
+  const status = (data && data.status) || { state: "off" };
+  const selected = String(settings.agentId || "");
+  const agents = state.agents || [];
+  const options = [
+    `<option value=""${selected ? "" : " selected"}>${esc(t("settings.dingtalk.agent.none"))}</option>`,
+    ...agents.map(
+      (agent) =>
+        `<option value="${esc(agent.id)}"${agent.id === selected ? " selected" : ""}>${esc(agent.name || agent.url || agent.id)}</option>`,
+    ),
+    // 绑的智能体可能已经不在了（在别处移除）：照样把它列出来，否则下拉框会
+    // 静默跳到第一项，人一保存就把绑定换成了另一个。
+    ...(selected && !agents.some((agent) => agent.id === selected)
+      ? [`<option value="${esc(selected)}" selected>${esc(selected)}</option>`]
+      : []),
+  ].join("");
+  return `
+    <section id="dingtalk-section" data-loading="0">
+    <h3 class="section-title">${esc(t("settings.dingtalk"))}</h3>
+    <p class="sub">${esc(t("settings.dingtalk.sub"))}</p>
+    <div class="settings">
+      <div class="setting-row">
+        <label for="dingtalk-client">${esc(t("settings.dingtalk.clientId"))}</label>
+        <input id="dingtalk-client" type="text" autocomplete="off" spellcheck="false"
+               value="${esc(settings.clientId || "")}" />
+      </div>
+      <div class="setting-row">
+        <label for="dingtalk-secret">${esc(t("settings.dingtalk.clientSecret"))}</label>
+        <input id="dingtalk-secret" type="password" autocomplete="new-password"
+               placeholder="${esc(settings.hasSecret ? t("settings.dingtalk.secret.kept") : "")}" />
+      </div>
+      <div class="setting-row">
+        <label for="dingtalk-agent">${esc(t("settings.dingtalk.agent"))}</label>
+        <select id="dingtalk-agent">${options}</select>
+      </div>
+      <div class="setting">
+        <input type="checkbox" id="dingtalk-card"${settings.cardMode ? " checked" : ""} />
+        <span class="setting-main">
+          <label for="dingtalk-card">${esc(t("settings.dingtalk.card"))}</label>
+          <span class="hint">${esc(t("settings.dingtalk.card.hint"))}</span>
+        </span>
+      </div>
+      <div class="setting-row">
+        <label for="dingtalk-card-template">${esc(t("settings.dingtalk.cardTemplate"))}</label>
+        <input id="dingtalk-card-template" type="text" autocomplete="off" spellcheck="false"
+               value="${esc(settings.cardTemplateId || "")}" />
+      </div>
+      <div class="setting">
+        <input type="checkbox" id="dingtalk-enabled"${settings.enabled ? " checked" : ""} />
+        <span class="setting-main">
+          <label for="dingtalk-enabled">${esc(t("settings.dingtalk.enabled"))}</label>
+          <span class="hint" id="dingtalk-status" data-state="${esc(dingTalkStateKey(status))}">${esc(dingTalkStateText(status))}</span>
+        </span>
+      </div>
+      <p class="hint">${esc(t("settings.dingtalk.commands"))}</p>
+      ${available ? "" : `<p class="hint">${esc(t("settings.dingtalk.install"))}</p>`}
+      <div class="settings-actions">
+        <button class="btn sm" id="dingtalk-save" type="button">${esc(t("settings.dingtalk.save"))}</button>
+      </div>
+    </div>
+    </section>`;
+}
+
+
+/**
+ * 读一次钉钉设置，把结果补进面板里那一节。
+ *
+ * 打开面板与「重试」按钮走的是同一条路 —— 两处各写一份的话，改了一边（比如 401
+ * 时不许顶掉口令框）另一边就会漏。它只补这一节，从不重开弹窗。
+ */
+async function loadDingTalk() {
+  // 与轮询同一个上限：`fetch` 没有超时，一次不回来的读取会让这一节永远停在
+  // 「读取中」—— 那段骨架里一个能点的按钮都没有。
+  const data = await api(`${API}/dingtalk`, { signal: dingTalkSignal() }).catch(() => null);
+  const box = $("#dingtalk-section");
+  // 弹窗已经被换掉（关掉了，或 401 时 api() 弹了口令框）就什么也不做 —— 顶掉
+  // 口令框等于让人再也输不进口令。
+  if (box && box.dataset.loading === "1") {
+    box.outerHTML = dingTalkSection(data);
+    bindDingTalkSection();
+  }
+}
+
+async function openSettingsDialog() {
+  if (!notifyStore) return;
+  // 已经有一份读取画在屏幕上，才不再开一个 —— 重开会把人改过的本地偏好丢回去。
+  // 只认「请求还在飞」不行：`fetch` 没有超时，那样一来「关掉弹窗再点一次设置」
+  // 就变成了一个没有反应的点击。
+  const loading = $("#dingtalk-section");
+  if (loading && loading.dataset.loading === "1") return;
+  // 先把弹窗开出来，再去读服务端的钉钉设置：上面那一半是本地偏好，不该被一次
+  // 取数挡住；服务器慢的时候，「设置」按钮更不能看起来像死的。
+  openSettingsDialogWith(undefined);
+  await loadDingTalk();
+}
+
+function openSettingsDialogWith(dingtalk) {
   if (!notifyStore) return;
   const current = notifyStore.state;
   const checkbox = (id, key, label, hint = "") => `
@@ -2623,6 +2869,7 @@ function openSettingsDialog() {
       ${checkbox("notify-desktop", "desktop", t("settings.desktop"))}
       <span class="hint" id="notify-desktop-hint">${esc(permissionHint(notifyPermission()))}</span>
     </div>
+    ${dingTalkSection(dingtalk)}
     <footer>
       <button class="btn ghost" id="notify-reset" type="button">${esc(t("settings.reset"))}</button>
       <button class="btn" data-close="1" type="button">${esc(t("settings.close"))}</button>
@@ -2732,6 +2979,94 @@ function bindSettingsDialog() {
   });
   $("#notify-reset").addEventListener("click", () => notifyStore.reset());
   paint();
+  // 钉钉那一节可能还没画出来（还在读），补上之后会再绑一次。
+  bindDingTalkSection();
+}
+
+/**
+ * 绑定钉钉那一节的事件。
+ *
+ * 读回设置之后整节会被替换成真的表单，所以它必须能重复调 —— 每次都绑在新节点上。
+ */
+function bindDingTalkSection() {
+  const retry = $("#dingtalk-retry");
+  if (retry) {
+    retry.addEventListener("click", async () => {
+      const box = $("#dingtalk-section");
+      if (box) box.outerHTML = dingTalkSection(undefined);
+      await loadDingTalk();
+    });
+  }
+  // 钉钉：保存即生效（服务端会立刻按新配置重连），状态行随后跟着变。
+  const dingTalkSave = $("#dingtalk-save");
+  if (dingTalkSave) {
+    dingTalkSave.addEventListener("click", async () => {
+      dingTalkSave.disabled = true;
+      try {
+        const data = await api(`${API}/dingtalk`, {
+          method: "PUT",
+          body: {
+            clientId: $("#dingtalk-client").value.trim(),
+            // 留空 = 不改：表单里显示的是「已保存」，不是那一串字符。
+            clientSecret: $("#dingtalk-secret").value.trim(),
+            agentId: $("#dingtalk-agent").value,
+            enabled: $("#dingtalk-enabled").checked,
+            cardMode: $("#dingtalk-card").checked,
+            cardTemplateId: $("#dingtalk-card-template").value.trim(),
+          },
+        });
+        // 请求飞在路上时弹窗可能已经被关掉、或换成了另一个：这时取到的元素是
+        // null，而那个 TypeError 会被下面的 catch 变成一句「保存失败」的假报错。
+        // 这次保存之后，任何在它之前发出的轮询都过期了：它们读到的是旧凭据的
+        // 状态，画回来就是「刚保存完，马上显示一个已经被替换掉的状态」。
+        dingTalkGen += 1;
+        const secret = $("#dingtalk-secret");
+        if (secret) {
+          secret.value = "";
+          secret.placeholder =
+            data && data.settings && data.settings.hasSecret
+              ? t("settings.dingtalk.secret.kept")
+              : "";
+        }
+        if (data) paintDingTalk(data);
+        toast(t("settings.dingtalk.saved"));
+      } catch (error) {
+        toast(error.message, "error");
+      } finally {
+        dingTalkSave.disabled = false;
+      }
+    });
+    // 状态是活的：连接在后台建起来，几秒后才知道成没成。只在弹窗开着时刷新。
+    if (!dingTalkTimer) {
+      dingTalkTimer = setInterval(() => {
+        if (!$("#dingtalk-status")) {
+          // 直接收定时器。`null` 在这一节已经是「读不到」的意思（见
+          // `dingTalkSection`），让它兼职「顺手清个定时器」迟早会画错。
+          stopDingTalkTimer();
+          return;
+        }
+        // 上一枪还没回来就不发下一枪：叠着发会让一个早发的旧结果盖掉刚画的
+        // 新状态，面板慢的时候还会越积越多。
+        if (dingTalkBusy) return;
+        dingTalkBusy = true;
+        const gen = dingTalkGen;
+        const signal = dingTalkSignal();
+        // 读不到就说读不到：留着上一次的「已连上」，是这一行能说的最坏的谎话。
+        // `noAuthPrompt`: 这是后台轮询。401 时弹口令框会把 `#modal-root` 整个
+        // 换掉，人在表单里刚敲的 secret 也跟着没了 —— 等他自己动手时再弹。
+        api(`${API}/dingtalk`, { signal, noAuthPrompt: true })
+          .then((data) => {
+            if (gen === dingTalkGen) paintDingTalk(data);
+          })
+          .catch(() => {
+            if (gen === dingTalkGen) paintDingTalk({ status: { state: "unknown" } });
+          })
+          .finally(() => {
+            dingTalkBusy = false;
+          });
+      }, DINGTALK_POLL_MS);
+    }
+  }
 }
 
 /**

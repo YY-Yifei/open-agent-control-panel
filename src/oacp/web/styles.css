@@ -604,6 +604,14 @@ a { color: inherit; text-decoration: none; }
   flex-direction: column;
 }
 
+/* 这一节是弹窗的 flex 子项，`min-height: 0` 才允许它被压缩并自己滚动 —— 否则
+   钉钉这几行会把 footer（连着「关闭」）顶到视野外，而人还被锁在弹窗里。 */
+.modal.settings-modal #dingtalk-section {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .settings {
   display: flex;
   flex-direction: column;
@@ -681,6 +689,47 @@ a { color: inherit; text-decoration: none; }
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
+
+/* 文本 / 口令输入框与下拉框同宽：它们在同一列里，宽度不一样会让人以为
+   某一格是「次要的」。`min-width: 0` 是 flex 子项能被压缩的前提。 */
+.setting-row input[type="text"],
+.setting-row input[type="password"] {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+/* 设置里的「钉钉」一节：与上面那半浏览器本地偏好之间要有一条看得见的分隔 ——
+   两组值的存放地不同，混在一起读会让人以为凭据也只存在这台浏览器里。 */
+.settings-modal .section-title {
+  margin: 18px 0 2px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* 保存属于这一节，不属于弹窗：放在这一节右下角，而不是与「关闭」混在 footer。 */
+.settings-modal .settings-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* 状态行：颜色只说「能不能用」，句子在 i18n 里 —— 两处各写一份就会漂。 */
+#dingtalk-status[data-state="online"] { color: var(--ok); }
+#dingtalk-status[data-state="off"],
+#dingtalk-status[data-state="connecting"],
+#dingtalk-status[data-state="unknown"] { color: var(--muted); }
+/* `incomplete` 是「开了但还差几项」：用默认色等于把唯一的那点提示也丢了。 */
+#dingtalk-status[data-state="error"],
+#dingtalk-status[data-state="denied"],
+#dingtalk-status[data-state="incomplete"],
+#dingtalk-status[data-state="unsupported"] { color: var(--danger); }
 
 /* ------------------------------------------------------------------ toast */
 

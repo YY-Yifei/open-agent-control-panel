@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -17,6 +18,9 @@ from .adp.probe import ProbeLoop
 from .adp.routes import router as adp_router
 from .adp.service import RegistryError, RegistryService
 from .a2a.client import A2AClient
+from .channels.dingtalk import DingTalkChannel
+from .channels.router import router as dingtalk_router
+from .channels.store import DingTalkStore, path_for
 from .config import Settings
 from .db import Database
 from .errors import PanelError, normalize_lang
@@ -169,6 +173,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             accept="*/*",
         )
     sessions = SessionService(database, registry, tasks, settings, fetcher=media_fetcher)
+    # The DingTalk channel is one long-lived connection, not a request handler:
+    # it is built here and started in the lifespan below, and its settings live
+    # in a file beside the database (see ``oacp.channels.store``).
+    dingtalk_store = DingTalkStore(path_for(settings.db_path))
+    dingtalk = DingTalkChannel(dingtalk_store, registry, sessions, user_agent=settings.user_agent)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -180,9 +189,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             )
             loop.start()
         app.state.probe_loop = loop
+        # A channel that was left enabled starts with the panel: nobody wants to
+        # remember to switch it on again the next morning.
+        # A channel that cannot start must not stop the panel from booting: by
+        # this line the probe loop is already running, and letting this raise would
+        # skip the teardown in `finally`.
+        try:
+            dingtalk.apply(dingtalk_store.get())
+        except Exception:  # noqa: BLE001 - a channel is not worth the whole panel
+            log.exception("the DingTalk channel could not start; the panel continues without it")
         try:
             yield
         finally:
+            # stop() joins threads (up to a few seconds); keep that wait off the
+            # event loop, which is still finishing other work at shutdown.
+            await asyncio.to_thread(dingtalk.stop)
             if loop is not None:
                 loop.stop()
 
@@ -204,6 +225,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.registry = registry
     app.state.tasks = tasks
     app.state.sessions = sessions
+    app.state.dingtalk_store = dingtalk_store
+    app.state.dingtalk = dingtalk
     app.state.a2a = a2a_client
     app.state.media_fetcher = media_fetcher
     app.add_middleware(_BodyLimit, limit=_body_limit(settings))
@@ -213,6 +236,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # panel token, and it is mounted before the protected surface on purpose.
     app.include_router(push_router)
     app.include_router(api.router, dependencies=[Depends(api.require_panel_token)])
+    # Settings for the inbound IM channels. Same panel-token gate: these hold a
+    # credential, and the browser already carries the token.
+    app.include_router(dingtalk_router, dependencies=[Depends(api.require_panel_token)])
     # The assistant's socket carries its own gate (same-origin, plus the panel
     # token in the query when one is set): a browser cannot send headers on a
     # WebSocket handshake, and the Request-based dependency above cannot run

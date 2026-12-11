@@ -6,6 +6,95 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **DingTalk replies can be AI cards.** Switch on "Reply with cards" in the DingTalk
+  settings and paste a template id from DingTalk's card platform, and an answer goes out as
+  a card instead of plain text: markdown renders, and the card says "处理中…" while the
+  agent works — the **same** card is then finished with the answer, so a person watches one
+  card turn from working into the reply rather than a card appearing late. Cards are two
+  calls, not one: `POST /v1.0/card/instances/createAndDeliver` puts the card in the chat,
+  and only `PUT /v1.0/card/streaming` (`isFull` + `isFinalize`) ends it — without the second
+  one an AI card would sit on "处理中" forever with the answer written but never shown. A
+  card that cannot be delivered or finished **falls back to text** with the reason said
+  out loud, and words a card did show are not repeated. A template the platform refuses to
+  finish (`400/403/404`) is remembered as a non-streaming one: it is delivered as its final
+  state, so it is shown once and never given a "处理中" card that nothing would close.
+  The working card itself is only posted for a template that has **already** finished one:
+  until then nobody can tell an AI card from an ordinary one, and a speculative "处理中…"
+  inside an ordinary card would stay there forever — so the first reply arrives as a card
+  that already carries the answer.
+  Saving card mode with no template id is refused (`dingtalk_card_no_template`) rather than
+  stored: that is a reply that could never be delivered.
+- **A DingTalk channel, configured in the settings dialog.** Point a DingTalk robot app
+  at the panel with its Client ID and Client Secret — the two fields Stream mode needs,
+  because the connection is **outbound**: the panel asks DingTalk for an endpoint, opens a
+  WebSocket to it, and the platform pushes messages down that socket. No public address,
+  no callback token, no AES key, no signature check. Pick which registered agent the
+  messages go to, switch the channel on, and the settings page tells you what the
+  connection is doing (`connecting` / `online` / `denied` / `connecting failed`, plus the
+  reason). Saving is applying: the channel reconnects with the new settings immediately,
+  so there is no "restart to take effect" to forget.
+- **Every DingTalk conversation is an ordinary panel conversation.** A message from a
+  person (or a group, when the bot is @-mentioned) is handed to the bound agent through
+  the same `SessionService` the browser uses, and the answer goes back through the
+  message's own `sessionWebhook`. The session appears in the sidebar titled `钉钉 · 张三`,
+  so what was said on a phone is readable on the desktop afterwards. One conversation per
+  `(person, agent)`: switching agents with `/use` starts the next conversation with the
+  new one instead of dragging the old history across.
+- **`/list`, `/use`, `/help` in the chat.** `/list` prints the bound agent and every agent
+  in the panel, `/use 2` or `/use 名字` switches (index, id, exact name, then a unique
+  substring; an ambiguous name is refused **with the candidates** rather than guessed),
+  `/help` explains the three. Only those verbs are intercepted — `/usr/local/lib 里那个是什么`
+  is a question about a path and travels to the agent like anything else, because a
+  silently swallowed message cannot be told apart from a dead bot. Commands run inline,
+  so they work while a long answer is still being computed.
+- **The platform refusal is a state, not a log line.** Wrong credentials answer `400/401/403`
+  from the connection endpoint; the channel reports `denied` and stops instead of backing
+  off forever, because only a person can fix a secret. Everything else retries with
+  exponential backoff and says so.
+- Settings live in `dingtalk.json` **beside the panel database** (atomic write, file mode
+  `0600`): backed up, moved and deleted together with `oacp.db`. The secret is
+  **write-only** on the API — the form gets `hasSecret` back, never the value, and an
+  empty field means "keep the stored one", which is what a form showing `••••` sends.
+- The WebSocket client is the optional extra `open-agent-control-panel[dingtalk]`
+  (`websockets>=13`). Without it the section says so and prints the install command
+  instead of failing at connect time.
+
+### Changed
+
+- **The DingTalk channel waits for the answer instead of pointing at the panel.** A turn
+  that ran past five minutes used to come back as "这一条还在处理，到面板里能看到进度和结果" —
+  a sentence that answers nothing: somebody asked a question and got directions. The wait
+  now follows the turn's own verdict (`sync` no longer saying `working`) and the answer is
+  delivered to the chat when it lands, however long that takes. Nothing is said while the
+  turn runs — silence would be the only other honest thing — and in card mode the delivered
+  "处理中…" card is what shows the wait, with the answer finishing that same card.
+  A panel that stops answering is not a turn that ended: one unreachable `sync` is a
+  wobble and is retried, and only five in a row is a lost answer — said out loud, and the
+  card ended in its error state. **A day** of a turn that is *still* running gets one true
+  sentence about how long it has run (and that this channel stopped watching it — it does
+  not send anybody off to the panel): this channel answers one message at a time, so such
+  a turn would otherwise keep every later message silent forever. Waiting a day is not
+  waiting every two seconds — the poll interval steps up (2s for the first two minutes, 5s
+  for the first hour, then 30s), so a stalled turn costs hundreds of `GetTask` calls instead
+  of more than forty thousand, and the answer still lands as soon as the panel has it. A
+  `sessionWebhook` is a reply address DingTalk hands out per message and takes away after a
+  while, so a wait that long can outlive the one the question arrived on: any later message
+  from the same conversation carries a live one, and the answer goes out through the
+  freshest address known for that chat — the answer reaches the person who waited instead
+  of failing on a stale URL. A generation being
+  replaced says nothing at all — its credentials are gone — but closes the card it had
+  already delivered, so nothing is left spinning.
+
+### Notes
+
+- The channel sends text only. DingTalk's reply webhook accepts text; an attachment an
+  agent names in its answer is not delivered as a file, and pictures a person sends are
+  folded into their text as `[图片]` / `[文件]` placeholders. Making files work means a
+  different API path (upload for a `mediaId`), which this release deliberately does not
+  take.
+
 ## [0.16.0] — 2026-12-09
 
 ### Fixed
