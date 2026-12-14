@@ -208,6 +208,17 @@ def test_changed_since_accepts_offsets(client, app, fetcher) -> None:
     assert len(response.json()["items"]) == 1
 
 
+def test_the_registration_budget_defaults_loose_and_stays_tightenable(monkeypatch) -> None:
+    # The address this limit actually catches is a shared one — a NAT, a CI runner, an
+    # agent that re-registers on every start — so the default must not lock it out of
+    # its own registry for an hour. A deployment that wants the strict number asks for
+    # it by name, and that path has to keep working.
+    assert Settings().register_per_hour == 1000
+
+    monkeypatch.setenv("OACP_REGISTER_PER_HOUR", "20")
+    assert Settings.from_env().register_per_hour == 20
+
+
 def test_dev_mode_allows_http_cards(tmp_path) -> None:
     settings = Settings(
         db_path=str(tmp_path / "dev.db"),

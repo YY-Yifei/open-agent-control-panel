@@ -69,7 +69,14 @@ class Settings:
     # Registration limits (ADP Core §5.6)
     max_card_bytes: int = 1_048_576
     max_agents_per_domain: int = 100
-    register_per_hour: int = 20
+    # Per-IP registration attempts per hour. This is the limit a *shared*
+    # address hits (one NAT, one CI runner, one agent that re-registers on
+    # every start), not a spam brake with a human behind every request, so
+    # the default is deliberately loose: an agent restarting in a loop
+    # must not be locked out of its own registry for an hour. Tighten it
+    # (``OACP_REGISTER_PER_HOUR``) on a public deployment where
+    # registrations come from strangers.
+    register_per_hour: int = 1000
 
     # Local development only: accept http:// (and private addresses) for card
     # URLs. The registry is no longer ADP-compliant with this switched on.

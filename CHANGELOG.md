@@ -4,6 +4,19 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Changed
+
+- **`OACP_REGISTER_PER_HOUR` defaults to 1000, not 20.** The per-IP budget is the
+  number a *shared* address runs into — one NAT, one CI runner, one agent that
+  re-registers on every start — and 20 locked that address out for a full hour
+  (HTTP 429, `Retry-After: 3600`) long before anything resembling abuse. Loose by
+  default, tightenable by name (`OACP_REGISTER_PER_HOUR=20 oacp serve`), which is
+  the right way round for a limit whose honest job is "stop a script", not
+  "ration a household". `max_agents_per_domain` is untouched: it bounds what one
+  host can *keep*, which is a different question from how often it may ask.
+
 ## [0.18.0] — 2026-12-14
 
 ### Added
@@ -970,7 +983,7 @@ All notable changes to this project are documented here. The format follows
 - Test suite covering URL normalization, card validation, registry behaviour,
   task lifecycle, both A2A dialects and panel security.
 
-[Unreleased]: https://github.com/YY-Yifei/open-agent-control-panel/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/YY-Yifei/open-agent-control-panel/compare/v0.18.0...HEAD
 [0.3.0]: https://github.com/YY-Yifei/open-agent-control-panel/releases/tag/v0.3.0
 [0.2.1]: https://github.com/YY-Yifei/open-agent-control-panel/releases/tag/v0.2.1
 [0.2.0]: https://github.com/YY-Yifei/open-agent-control-panel/releases/tag/v0.2.0

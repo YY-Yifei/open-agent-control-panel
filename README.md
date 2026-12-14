@@ -520,7 +520,7 @@ default < environment < flag.
 | — | `OACP_PROBE_CONCURRENCY` | `4` | Concurrent probes |
 | — | `OACP_MAX_CARD_BYTES` | `1048576` | Card size cap |
 | — | `OACP_MAX_AGENTS_PER_DOMAIN` | `100` | Per-host entry cap |
-| — | `OACP_REGISTER_PER_HOUR` | `20` | Per-IP registration attempts per hour |
+| — | `OACP_REGISTER_PER_HOUR` | `1000` | Per-IP registration attempts per hour (loose by default: a shared address must not lock itself out) |
 | `--allow-insecure-cards` | `OACP_ALLOW_INSECURE_CARDS` | `false` | **Dev only:** accept http/private card URLs |
 | `--allow-private-agents` | `OACP_ALLOW_PRIVATE_AGENTS` | `false` | **Dev only:** call private A2A endpoints |
 | `--a2a-timeout` | `OACP_A2A_TIMEOUT` | `60` | A2A request timeout in seconds |
