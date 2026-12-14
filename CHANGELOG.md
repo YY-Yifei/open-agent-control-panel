@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.19.0] — 2026-12-14
+
 ### Added
 
 - **The panel's own assistant answers in DingTalk too.** `/list` now ends with
@@ -1001,7 +1003,8 @@ All notable changes to this project are documented here. The format follows
 - Test suite covering URL normalization, card validation, registry behaviour,
   task lifecycle, both A2A dialects and panel security.
 
-[Unreleased]: https://github.com/YY-Yifei/open-agent-control-panel/compare/v0.18.0...HEAD
+[Unreleased]: https://github.com/YY-Yifei/open-agent-control-panel/compare/v0.19.0...HEAD
+[0.19.0]: https://github.com/YY-Yifei/open-agent-control-panel/releases/tag/v0.19.0
 [0.3.0]: https://github.com/YY-Yifei/open-agent-control-panel/releases/tag/v0.3.0
 [0.2.1]: https://github.com/YY-Yifei/open-agent-control-panel/releases/tag/v0.2.1
 [0.2.0]: https://github.com/YY-Yifei/open-agent-control-panel/releases/tag/v0.2.0
