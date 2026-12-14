@@ -18,6 +18,7 @@ from typing import Any
 from fastapi import APIRouter, Request
 from pydantic import BaseModel, Field
 
+from .. import assistant
 from ..errors import PanelError
 from .dingtalk import DingTalkChannel, available, missing_fields
 from .store import DingTalkStore
@@ -66,6 +67,17 @@ def _state(request: Request) -> dict[str, Any]:
         "settings": _store(request).get().view(),
         "status": _channel(request).status(),
         "available": available(),
+        # The panel's own assistant is a legitimate binding that is not a registry
+        # row: the form needs its friendly name (it may *be* the stored value, and
+        # an id alone would show as a raw `panel:assistant`), and the page needs to
+        # know whether this deployment can reach it at all. The channel answers the
+        # second question — it is the one that would have to serve the messages, so
+        # `available()` alone ("aaas is importable") is not the same fact.
+        "assistant": {
+            "id": assistant.ID,
+            "name": assistant.NAME,
+            "available": _channel(request).assistant_here(),
+        },
     }
 
 
@@ -85,7 +97,10 @@ def write_dingtalk(request: Request, payload: DingTalkSettings) -> dict[str, Any
     """
     config = _store(request).get()
     agent_id = payload.agentId.strip()
-    if agent_id:
+    # The assistant is not in the registry, so the check below would refuse the
+    # very binding `/use 智能体面板助手` just wrote — saving the form would then
+    # fail with "no such agent" about an entry the page itself offered.
+    if agent_id and not assistant.is_ours(agent_id):
         registry = request.app.state.registry
         if registry.get(agent_id) is None:
             # A retired row is not a missing one: its address now belongs to

@@ -2738,16 +2738,37 @@ function dingTalkSection(data) {
   const status = (data && data.status) || { state: "off" };
   const selected = String(settings.agentId || "");
   const agents = state.agents || [];
+  // 面板内置助手不是注册表里的一行，却是一个合法的绑定目标（钉钉里发
+  // /use 智能体面板助手 选的就是它）。名字取自服务端 —— 两边各写一份中文，
+  // 迟早出现「设置里叫一个名、/list 里叫另一个名」。
+  // `available === false`：这个部署到不了内置助手（--no-agent、或没装 aaas），
+  // 就别把它列成可绑定目标 —— 选了它也只会每条消息回一句「没有可用的助手」。
+  // 不画选项、也不算「已知」，所以真存过的绑定仍由下面「已不在」的分支保住原值。
+  const helper =
+    data && data.assistant && data.assistant.available !== false ? data.assistant : null;
+  const helperId = (helper && helper.id) || "";
+  const known = [...(helperId ? [helperId] : []), ...agents.map((agent) => agent.id)];
   const options = [
     `<option value=""${selected ? "" : " selected"}>${esc(t("settings.dingtalk.agent.none"))}</option>`,
+    ...(helperId
+      ? [
+          `<option value="${esc(helperId)}"${helperId === selected ? " selected" : ""}>${esc(helper.name || helperId)}</option>`,
+        ]
+      : []),
     ...agents.map(
       (agent) =>
         `<option value="${esc(agent.id)}"${agent.id === selected ? " selected" : ""}>${esc(agent.name || agent.url || agent.id)}</option>`,
     ),
     // 绑的智能体可能已经不在了（在别处移除）：照样把它列出来，否则下拉框会
-    // 静默跳到第一项，人一保存就把绑定换成了另一个。
-    ...(selected && !agents.some((agent) => agent.id === selected)
-      ? [`<option value="${esc(selected)}" selected>${esc(selected)}</option>`]
+    // 静默跳到第一项，人一保存就把绑定换成了另一个。内置助手就在这种情况里：
+    // 名字由服务端给，所以这里也不该露出 `panel:assistant` 这个合成 id。
+    ...(selected && !known.includes(selected)
+      ? [
+          `<option value="${esc(selected)}" selected>${esc(
+            (data && data.assistant && data.assistant.id === selected && data.assistant.name) ||
+              selected,
+          )}</option>`,
+        ]
       : []),
   ].join("");
   return `

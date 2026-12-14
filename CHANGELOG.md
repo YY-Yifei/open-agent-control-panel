@@ -6,6 +6,24 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The panel's own assistant answers in DingTalk too.** `/list` now ends with
+  **智能体面板助手** and `/use 智能体面板助手` binds it: the next message is answered by the
+  same model the drawer talks to. It arrives with the reach a chat actually has — the
+  drawer's 26 capabilities mostly want a DOM (theme, draft, notifications, layout,
+  preview), so **none of them are declared** and only two read-only windows are
+  (`panel_agents_list`, `panel_sessions_recent`); the instructions say as much, so a
+  question it cannot answer is answered with "这个我在钉钉里看不到" rather than a guess.
+  The turn runs on the reference `aaas.Caller` rather than a third implementation of the
+  wire, one connection per message (connect → declare → send → terminal event → close), so
+  nothing is left running afterwards. A picture or a file is refused in one sentence
+  instead of vanishing; history lives in the channel's memory (12 messages / 6000 chars);
+  a session the server has forgotten is retried once with a fresh one. The entry **does
+  not exist** without the `aaas` extra or with `--no-agent` — an absence, not a dead
+  button — and the settings form accepts the reserved id, so saving the page after `/use`
+  no longer reports "no such agent" about an entry the page itself offered.
+
 ### Changed
 
 - **`OACP_REGISTER_PER_HOUR` defaults to 1000, not 20.** The per-IP budget is the

@@ -18,6 +18,7 @@ from .adp.probe import ProbeLoop
 from .adp.routes import router as adp_router
 from .adp.service import RegistryError, RegistryService
 from .a2a.client import A2AClient
+from . import assistant
 from .channels.dingtalk import DingTalkChannel
 from .channels.router import router as dingtalk_router
 from .channels.store import DingTalkStore, path_for
@@ -177,7 +178,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     # it is built here and started in the lifespan below, and its settings live
     # in a file beside the database (see ``oacp.channels.store``).
     dingtalk_store = DingTalkStore(path_for(settings.db_path))
-    dingtalk = DingTalkChannel(dingtalk_store, registry, sessions, user_agent=settings.user_agent)
+    dingtalk = DingTalkChannel(
+        dingtalk_store,
+        registry,
+        sessions,
+        user_agent=settings.user_agent,
+        # The address the drawer already uses: one assistant, two callers. A
+        # deployment that switched the assistant off (``--no-agent``) has no link,
+        # and then the channel offers no entry for it at all.
+        assistant_link=(
+            assistant.Link(url=settings.aaas_url, token=settings.aaas_token)
+            if settings.agent_enabled
+            else None
+        ),
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:

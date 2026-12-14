@@ -50,7 +50,7 @@ from urllib.parse import quote
 
 import httpx
 
-from .. import media
+from .. import assistant, media
 from ..errors import PanelError, text as error_text
 from ..sessions import WORKING
 from ..util import iso
@@ -195,6 +195,17 @@ NO_AGENT_TEXT = "还没绑定智能体：在面板的「设置 → 钉钉」里�
 LOST_TEXT = "没能拿到这一轮的回答：和面板暂时失去联系了（详情在面板日志里）。"
 #: Said when a turn is over and left no words this person can read.
 NO_ANSWER_TEXT = "（这一轮没有回答）"
+#: The panel's own assistant takes words only: its wire carries text parts, and
+#: the drawer's file handling is browser-side. Saying so is the point — a picture
+#: that vanishes silently is worse than one refused out loud.
+ASSISTANT_MEDIA_TEXT = "（图片和文件发不到面板助手：它只收文字。要发图请到面板里发）"
+ASSISTANT_OFF_TEXT = (
+    "这台面板没有可用的助手（用 --no-agent 关了，或没装 aaas）。发 /list 换一个智能体。"
+)
+#: How many chats keep an assistant history in this process. One entry is a
+#: handful of messages; the cap exists so a bot in a busy group cannot grow this
+#: dict without bound.
+ASSISTANT_PEERS = 50
 #: Said when the conversation was deleted in the panel while the turn ran. Not
 #: "lost contact": the panel is there, the transcript the answer would live in is not.
 GONE_TEXT = "这一轮在面板上的会话被删除了，答案已经取不到了。"
@@ -1052,11 +1063,21 @@ class DingTalkChannel:
         sessions: Any,
         *,
         user_agent: str = "",
+        assistant_link: "assistant.Link | None" = None,
     ) -> None:
         self.store = store
         self.registry = registry
         self.sessions = sessions
         self.user_agent = user_agent or "open-agent-control-panel"
+        #: Where the panel's own assistant lives, or ``None`` when this deployment
+        #: has none. Held on the channel instead of read per message: the address
+        #: is process-level, and a binding that reached somewhere other than the
+        #: drawer would be two assistants wearing one name.
+        self.assistant_link = assistant_link
+        #: Per-chat history for the assistant — **this process's memory only**.
+        #: ``dingtalk.json`` is documented as holding no conversation, and growing
+        #: it here would make that sentence false.
+        self.assistant_history: dict[str, list[tuple[str, str]]] = {}
         self._status_lock = threading.Lock()
         self._status: dict[str, str] = {"state": OFF, "detail": "", "since": iso()}
         # One lock around start/stop. A double-clicked "save" must not leave two
@@ -1575,12 +1596,45 @@ class DingTalkChannel:
                 page = self.registry.list_agents(limit=AGENT_PAGE_SIZE, cursor=cursor, full=False)
             except Exception as exc:  # noqa: BLE001 - an empty list is a truthful answer
                 log.warning("dingtalk could not list agents: %s", exc)
-                return items
+                # `break`, not `return`: the panel's own assistant needs no registry
+                # access at all, so a registry hiccup must not make it disappear from
+                # /list — where the person bound to it would read "已不在面板里".
+                break
             items.extend(page.get("items") or [])
             cursor = page.get("nextCursor")
             if not cursor:
                 break
+        if self.assistant_here():
+            # **Last**, not first: `/use 2` must keep meaning the second agent
+            # people already see. Inserting at the top would renumber every one of
+            # them, and somebody's muscle memory is not worth a nicer ordering.
+            items.append(assistant.record())
         return items
+
+    def assistant_here(self) -> bool:
+        """Whether the panel's own assistant can answer in this process.
+
+        Three facts, all required: a binding was configured (``--no-agent`` clears
+        it), the ``aaas`` caller exists, and an address was given. Anything missing
+        and the entry is **absent** rather than present-and-dead — an honest
+        absence beats a button that cannot work.
+
+        Public because the settings API asks the same question: a form that offered
+        a target the channel never lists would be two answers to one question.
+        """
+        return (
+            self.assistant_link is not None
+            and assistant.available()
+            and assistant.is_url(self.assistant_link.url)
+        )
+
+    def _assistant_tools(self) -> list[Any]:
+        """The read-only windows declared to the model for this turn.
+
+        Built per call rather than cached: the tools close over live services, and
+        a cached copy would hand a model a registry that a panel restart replaced.
+        """
+        return assistant.tools(self.registry, self.sessions)
 
     # -- one message ---------------------------------------------------
 
@@ -1595,6 +1649,13 @@ class DingTalkChannel:
         agent_id = binding.agent_id
         if not agent_id:
             self._reply(gen, message, NO_AGENT_TEXT)
+            return
+        if assistant.is_ours(agent_id):
+            # A different kind of turn: no A2A task, no panel session, no files.
+            # Handled **before** the progress card — an assistant turn is seconds,
+            # and a card opening for every question would be noise that then has
+            # to be closed.
+            self._ask_assistant(message, gen)
             return
         # "处理中…" goes out **before** the agent starts, not with the answer:
         # the minutes in between are the whole point of it.
@@ -1702,6 +1763,112 @@ class DingTalkChannel:
                 # A file that did not arrive is a fact the person needs: the
                 # sentence above promised them, so one line says which fell out.
                 self._reply(gen, fresh, f"（{'；'.join(why)}）")
+
+    # -- the panel's own assistant -------------------------------------
+
+    def _ask_assistant(self, message: dict[str, Any], gen: _Generation) -> None:
+        """Answer this message with the panel's own assistant: one headless turn.
+
+        Three differences from an A2A turn, each said out loud instead of papered
+        over: the assistant has no panel session (its history is this process's
+        memory), it takes words only, and it carries two read-only windows into the
+        panel rather than the drawer's browser capabilities (``oacp.assistant``).
+        """
+        link = self.assistant_link
+        if link is None or not assistant.available():
+            self._reply(gen, message, ASSISTANT_OFF_TEXT)
+            return
+        # `has_media`, not `media`: the module-level `media` is the attachment
+        # policy (`media.IMAGE_TYPES`), and shadowing it here would turn the next
+        # use of it into an UnboundLocalError instead of a readable failure.
+        #
+        # The brackets matter on their own: `extract_text` writes one for message
+        # kinds that produce no descriptor at all (`video` → `[视频]`, a voice note
+        # with no transcript → `[语音]`, a picture whose payload had no
+        # `downloadCode` → `[图片]`). Those stand-ins are about bytes this path
+        # never sends either, so a media check that only looked at `media` would
+        # send them to the model as the question.
+        has_media = bool(message.get("media")) or bool(
+            _PLACEHOLDERS.search(str(message.get("text") or ""))
+        )
+        if has_media:
+            # Said **before** the answer, like the A2A path says it: the person who
+            # sent the picture is the one who needs to know it did not come along.
+            self._reply(gen, message, ASSISTANT_MEDIA_TEXT)
+        words = str(message.get("text") or "").strip()
+        if has_media:
+            # `extract_text` fills a bracket for every file that arrived without
+            # words of its own, so a caption-less picture really does carry text.
+            # Those bytes are not coming along: letting the bracket become the
+            # question would ask a model about something it never received — right
+            # after the note said so — and keep the stand-in as this chat's history.
+            words = drop_placeholders(words, None).strip()
+        if not words:
+            # Media-only message: the note above already answered it. A message
+            # with neither words nor media never reaches this worker.
+            return
+        key = peer_key(str(message.get("peer_id") or ""), assistant.ID)
+        known = self.store.get().peers.get(key, "")
+        result = assistant.answer(
+            link,
+            words,
+            functions=self._assistant_tools(),
+            history=self.assistant_history.get(key, []),
+            session_id=known,
+        )
+        if result.session_lost:
+            # The one failure worth a second attempt: a session this side remembers
+            # and the server has forgotten (it restarted). A refused connection or
+            # a timeout is **not** retried — that spends the whole budget twice and
+            # holds the channel's single worker away from every other chat.
+            log.info("the assistant session %s was not resumed; opening a new one", known)
+            result = assistant.answer(
+                link,
+                words,
+                functions=self._assistant_tools(),
+                history=self.assistant_history.get(key, []),
+            )
+        if result.problem:
+            # `error=True`: a turn that produced nothing must not end a card in
+            # its "done" state, and the sentence names what actually went wrong.
+            self._reply(
+                gen, self._with_fresh_webhook(message, gen), result.problem, error=True
+            )
+            return
+        # A replaced generation may already hold a fresher history for this chat;
+        # a stale write would make the next answer contradict the last one.
+        if self._generation is gen and not gen.stop.is_set():
+            self._remember_assistant(key, words, result.text, result.session)
+        # The address the question arrived on can expire while an assistant turn
+        # runs (a timeout is 180 s, and the retry can double it), so the answer goes
+        # through the same refresh every other post-turn reply uses.
+        self._reply(gen, self._with_fresh_webhook(message, gen), result.text or NO_ANSWER_TEXT)
+
+    def _remember_assistant(self, key: str, asked: str, said: str, session: str) -> None:
+        """Keep this chat's side of the conversation for the next turn's history.
+
+        Trimmed through `assistant.trim`, so one enormous message and fifty short
+        ones cost the same: what protects the model's context is the character cap.
+        """
+        # Pop first, then insert: re-assigning an existing key does not move it
+        # to the end, so a chat that keeps talking would keep its original slot at
+        # the front of the dict — and be the first evicted. Same dance as
+        # `_remember_address`. A turn that produced no words keeps no entry either.
+        pairs = list(self.assistant_history.pop(key, []))
+        if said:
+            pairs.extend([("user", asked), ("assistant", said)])
+        if pairs:
+            self.assistant_history[key] = assistant.trim(pairs)
+        if session:
+            try:
+                self.store.set_peer(key, session)
+            except OSError as exc:
+                # Bookkeeping only: the next message opens a fresh conversation
+                # instead of continuing this one. Losing the map costs nothing the
+                # person can see; losing the answer would.
+                log.warning("dingtalk could not record the assistant session: %s", exc)
+        while len(self.assistant_history) > ASSISTANT_PEERS:
+            self.assistant_history.pop(next(iter(self.assistant_history)))
 
     def _converse(
         self,

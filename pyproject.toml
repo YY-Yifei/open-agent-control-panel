@@ -44,10 +44,11 @@ dev = [
     "pytest>=8.0",
     "twine>=5.0",
 ]
-# Only needed to proxy the assistant's socket when the aaas server wants a
-# bearer token. Every other path — including a token-free aaas — works
-# without it, so it is an extra rather than a dependency.
-agent = ["websockets>=13"]
+# Two callers, two needs: ``websockets`` proxies the assistant's socket when the
+# aaas server wants a bearer token, and ``aaas`` is the reference client the
+# DingTalk channel uses to reach that same server headlessly. Every other path
+# — including a token-free aaas — works without either, so this is an extra.
+agent = ["websockets>=13", "aaas>=0.3"]
 # The DingTalk channel runs on Stream mode, which is a WebSocket client. Without
 # this extra the settings dialog says it is not installed and how to install it,
 # rather than failing at connect time with an ImportError nobody can see.

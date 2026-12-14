@@ -215,6 +215,21 @@ opens the file with `mode=ro` + `PRAGMA query_only` — a write fails inside SQL
 convention — and credential columns are masked on the way out. See
 [docs/db-cookbook.md](docs/db-cookbook.md) for the queries worth stealing.
 
+### The same assistant, from a chat channel
+
+The DingTalk channel lists one more entry beside the registry's agents:
+**智能体面板助手** — the assistant the drawer talks to, reachable where people already
+are. `/use 智能体面板助手` and the next message is answered by it.
+
+It arrives with a shorter reach, and says so: a chat has no theme to switch and no
+composer to fill, so only two **read-only** windows are declared
+(`panel_agents_list`, `panel_sessions_recent`) instead of the 26 above. Declaring
+the browser ones there would offer a model a row of buttons nobody can press.
+Pictures and files are refused in one sentence rather than silently dropped, the
+conversation lives in the channel's memory for the length of one process, and the
+entry **does not exist** when `aaas` is not installed — an absence, not a dead
+button. Install it with `pip install "open-agent-control-panel[agent]"`.
+
 ### Two things the model may not do
 
 Deleting goes through the panel's own confirmation dialog, with a 120-second deadline. A
