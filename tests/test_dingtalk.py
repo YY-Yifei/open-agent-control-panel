@@ -28,6 +28,7 @@ from oacp.channels.dingtalk import (
     CARD_PENDING,
     OAUTH_TOKEN_API,
     ack_payload,
+    answer_files,
     answer_of,
     available,
     card_body,
@@ -37,6 +38,7 @@ from oacp.channels.dingtalk import (
     card_target,
     card_track_id,
     extract_text,
+    media_note,
     missing_fields,
     open_payload,
     parse_callback,
@@ -937,15 +939,26 @@ def test_a_card_that_cannot_be_finished_is_closed_once_more(tmp_path, monkeypatc
 
 def test_a_files_only_answer_is_an_answer(tmp_path) -> None:
     # `sessions` lets an agent answer with pictures or files and no words: calling
-    # that "no answer" would report a failure on a turn that did answer.
+    # that "no answer" would report a failure on a turn that did answer. The
+    # sentence no longer points at the panel — it names the files, and the channel
+    # then actually sends them (`_send_files`), which is the whole point.
     session = {
         "messages": [
             {"role": "user", "text": "画一张图"},
-            {"role": "agent", "text": "", "attachments": [{"id": 1}]},
+            {
+                "role": "agent",
+                "text": "",
+                "attachments": [{"id": 1, "mime": "image/png", "name": "a.png"}],
+            },
         ]
     }
-    answer = answer_of(session)
-    assert answer and "面板" in answer
+    # No words this person can read: whether the files reach the chat is decided
+    # later, by `_answer`, which is the only place that knows the platform.
+    assert answer_of(session) == ""
+    files, refused = answer_files(session)
+    assert [item["id"] for item in files] == [1] and refused == []
+    note = media_note(files, refused)
+    assert "1 张图片" in note and "面板" not in note
 
 
 def test_the_two_kinds_of_missing_agent_are_spelled_out() -> None:
@@ -1208,11 +1221,16 @@ class _Turns:
         self.fail = fail
         self.syncs = 0
 
-    def create(self, agent_id, text=None, title=None):
+    def create(self, agent_id, text=None, title=None, attachments=None):
+        self.sent = getattr(self, "sent", []) + [attachments]
         return self.pending[0]
 
-    def send(self, session_id, text):
+    def send(self, session_id, text, attachments=None):
+        self.sent = getattr(self, "sent", []) + [attachments]
         return self.pending[0]
+
+    def attachment(self, attachment_id):
+        return None
 
     def sync(self, session_id):
         self.syncs += 1
@@ -1714,7 +1732,7 @@ def test_a_recorded_conversation_is_continued_rather_than_reopened(tmp_path, mon
     channel.store.set_peer(peer_key("cid-1", "a_1"), "s-1")
     turns = _Turns(_snapshot(DONE, "答案"))
     went_to: list[str] = []
-    turns.send = lambda session_id, text: went_to.append(session_id) or _snapshot(DONE, "答案")
+    turns.send = lambda session_id, text, attachments=None: went_to.append(session_id) or _snapshot(DONE, "答案")
     channel.sessions = turns
 
     channel._answer(_room_message(), gen, 0)

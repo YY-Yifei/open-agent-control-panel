@@ -4,7 +4,40 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project adheres to
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.18.0] — 2026-12-14
+
+### Added
+
+- **The DingTalk channel carries pictures and files, both ways.** A picture or a file sent
+  in the chat is now downloaded and handed to the agent as a real attachment instead of the
+  four characters `[图片]`; an answer that *is* a picture or a file is uploaded and delivered
+  as an image / file message instead of a sentence pointing at the panel.
+  Inbound is two calls, not one: the callback carries a `downloadCode` (`POST
+  /v1.0/robot/messageFiles/download` with `robotCode` = the client id, which answers a
+  `downloadUrl`), and only then are the bytes fetched. The download is streamed, stops at
+  the panel's own `max_image_bytes`, does not follow redirects (a 3xx is treated as
+  unreachable — a redirect page sniffs as text and would be kept as the attachment), and
+  the whole message gets 60 seconds with the remaining time passed into every call, so the
+  last file cannot run past it. The read thread still only parses and acks: the fetch is on
+  the worker, which is what keeps the 3-second ack budget intact.
+  Outbound parks the panel's own copy at `oapi/media/upload` (`type=image` or `file`) and
+  sends the `media_id` through the message's `sessionWebhook` — never a URL, because this
+  panel listens on loopback and the platform cannot fetch a link it hands out. The token
+  is the one the cards already buy (both API domains answer to it), each file is uploaded
+  and sent on its own so one failure costs one file, and a file that did not arrive is
+  named rather than dropped.
+  **What the panel refuses is said, not swallowed.** `intake` is the agent→panel policy and
+  keeps PDFs; a *person's* message is held to `media.prepare`, which takes pictures and
+  text only — so a PDF from the chat becomes one sentence ("钉钉这边只收图片和文字文件")
+  and the words still reach the agent. The same net catches `agent_no_image_input` (in a
+  new conversation too, where the refusal happens inside `create`), oversized and
+  over-count attachments: the text goes on alone, with one sentence saying why.
+  `answer_of` no longer answers a files-only turn with "（这一轮的回答是图片或文件，面板的
+  会话里能看到）": the files themselves are sent, and a turn that is still running has no
+  files to send (`answer_files` follows the same rule `answer_of` does).
+  The placeholders `[图片]` / `[文件] 名字` are dropped once the bytes actually came along.
+
+## [0.17.0] — 2026-12-11
 
 ### Added
 
@@ -89,13 +122,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Notes
 
-- The channel sends text only. DingTalk's reply webhook accepts text; an attachment an
-  agent names in its answer is not delivered as a file, and pictures a person sends are
-  folded into their text as `[图片]` / `[文件]` placeholders. Making files work means a
-  different API path (upload for a `mediaId`), which this release deliberately does not
-  take.
-
-## [0.17.0] — 2026-12-11
+- The channel sent text only in this release. Pictures a person sends were folded into
+  their text as `[图片]` / `[文件]` placeholders, and an attachment an agent named in its
+  answer was not delivered as a file. (Replaced in 0.18.0: see the media entry there.)
 
 ## [0.16.0] — 2026-12-09
 

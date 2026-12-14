@@ -529,14 +529,10 @@ def get_attachment(request: Request, attachment_id: int) -> Response:
     empty body and an image content type, so it is a 404 like any other missing
     attachment.
     """
-    with request.app.state.db.connect() as connection:
-        row = connection.execute(
-            "SELECT mime, name, data, skipped FROM session_attachments WHERE id = ?",
-            (attachment_id,),
-        ).fetchone()
-    if row is None or row["skipped"]:
+    stored = _sessions(request).attachment(attachment_id)
+    if stored is None:
         raise PanelError("attachment_not_found", status=404)
-    mime = str(row["mime"] or "application/octet-stream")
+    mime = stored["mime"]
     # The same allowlist the writer uses, not an ``image/`` prefix: that prefix
     # would also admit ``image/svg+xml`` — a script container — and serve it
     # inline without the sandbox the non-image branch adds. Today no such row can
@@ -546,7 +542,7 @@ def get_attachment(request: Request, attachment_id: int) -> Response:
     headers = {
         "content-disposition": (
             f'{"inline" if inline else "attachment"}; '
-            f'filename="{_header_name(row["name"])}"'
+            f'filename="{_header_name(stored["name"])}"'
         ),
         "x-content-type-options": "nosniff",
         # A row is immutable: this id always means these bytes.
@@ -557,7 +553,7 @@ def get_attachment(request: Request, attachment_id: int) -> Response:
         # cannot read this panel's storage, and it cannot run as this origin even
         # if a browser ignores the disposition.
         headers["content-security-policy"] = "sandbox"
-    return Response(content=bytes(row["data"]), media_type=mime, headers=headers)
+    return Response(content=stored["data"], media_type=mime, headers=headers)
 
 
 @router.get("/sessions/{session_id}")

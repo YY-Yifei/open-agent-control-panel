@@ -883,6 +883,31 @@ class SessionService:
         )
         return int(cursor.lastrowid or 0)
 
+    def attachment(self, attachment_id: int) -> dict[str, Any] | None:
+        """One stored attachment's bytes, or ``None`` when there are none to give.
+
+        A row whose ``skipped`` is set has no bytes: it exists so the
+        conversation can say *why* a file is not on screen. The HTTP route and
+        the DingTalk channel both ask this one question, so "which rows have
+        bytes" has a single answer instead of two statements that drift apart.
+        """
+        with self.db.connect() as connection:
+            row = connection.execute(
+                """
+                SELECT mime, name, data, skipped
+                  FROM session_attachments
+                 WHERE id = ?
+                """,
+                (int(attachment_id),),
+            ).fetchone()
+        if row is None or row["skipped"]:
+            return None
+        return {
+            "mime": str(row["mime"] or "application/octet-stream"),
+            "name": str(row["name"] or ""),
+            "data": bytes(row["data"] or b""),
+        }
+
     def _row(self, session_id: str) -> sqlite3.Row:
         with self.db.connect() as connection:
             row = connection.execute(

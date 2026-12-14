@@ -50,6 +50,7 @@ from urllib.parse import quote
 
 import httpx
 
+from .. import media
 from ..errors import PanelError, text as error_text
 from ..sessions import WORKING
 from ..util import iso
@@ -145,6 +146,33 @@ AGENT_PAGES = 10
 #: answer means many calls, all on this channel's single worker thread — which is
 #: why the timeout is per call and not per answer.
 REPLY_TIMEOUT = 20.0
+
+#: Where one inbound file comes from: a callback carries a ``downloadCode``
+#: (never bytes), and this endpoint turns it into a short-lived signed URL. The
+#: bytes are then fetched from that URL, not from this one.
+MESSAGE_FILES_API = f"{OPEN_API}/v1.0/robot/messageFiles/download"
+#: Where outgoing bytes are parked so a message can mention them by ``media_id``.
+#: It is the **oapi** domain, but the token bought for the card APIs opens it too
+#: (both answer to the same token), so this channel keeps one credential cache.
+MEDIA_UPLOAD_API = "https://oapi.dingtalk.com/media/upload"
+#: How many files one inbound message may carry into the panel. It matches the
+#: panel's own ``max_images_per_message``: a picture the panel would refuse
+#: anyway must not be downloaded first, and one number is one promise.
+INBOUND_MAX = 4
+#: Largest inbound file downloaded. Same reasoning: the panel stores a chip for
+#: anything larger, so the bytes would only cost a download nobody can see.
+INBOUND_BYTES = 5 * 1024 * 1024
+#: How long one media call may take (a download, an upload, one picture reply).
+MEDIA_TIMEOUT = 20.0
+#: How long *all* the media of one message may take together. Four pictures
+#: behind one slow CDN must not hold this channel's single worker for minutes:
+#: whatever is not in by then is reported as not fetched, and the words still go.
+MEDIA_TOTAL = 60.0
+#: Not one of ``media``'s skip reasons — those describe the *file* (too large,
+#: unsupported, unreadable), this says the clock ran out. A person waiting for a
+#: picture should hear those as different sentences: "send a smaller one" is not
+#: "try again in a moment".
+_TIME_UP = "time_up"
 
 #: Channel states. The UI turns these into one sentence each; the words here are
 #: the contract, so they are constants rather than prose scattered around.
@@ -358,6 +386,53 @@ def strip_at(text: str) -> str:
     return text.strip()
 
 
+#: The brackets `extract_text` writes when a file arrived with no words, plus
+#: the ``[文件] name`` line it writes for an unnamed one: both are a stand-in for
+#: the file, never a description of it.
+_PLACEHOLDERS = re.compile(r"\[(?:图片|附件|视频|语音)\]|\[文件\][^\n]*")
+
+
+def drop_placeholders(text: str, drop: int | list[bool] | None = None) -> str:
+    """The words left once the fetched files stand for themselves.
+
+    A picture with no words reaches the agent as an image part *and* the text
+    "[图片]" — the same message twice, the second time worse. Dropping the
+    bracket only when the bytes actually came along is what makes it a stand-in
+    rather than a lie: a download that failed keeps its bracket, and its note.
+
+    ``drop`` is what is spoken for, one flag per bracket in order: the files that
+    did arrive. A bracket with no bytes behind it stays exactly where it was —
+    the file is not in the message, and a note about a missing file with nothing
+    in the text to point at is a sentence about nothing. An ``int`` is shorthand
+    for "the first N"; ``None`` drops every bracket.
+    """
+    plan: list[bool] | None = (
+        None
+        if drop is None
+        else ([True] * max(0, int(drop)) if isinstance(drop, int) else [bool(item) for item in drop])
+    )
+    seen = 0
+    lines: list[str] = []
+
+    def take(match: re.Match[str]) -> str:
+        nonlocal seen
+        index = seen
+        seen += 1
+        # Past the plan, a bracket is nobody's: keep it rather than guess.
+        return "" if plan is None or (index < len(plan) and plan[index]) else match.group(0)
+
+    for line in str(text or "").splitlines():
+        if not _PLACEHOLDERS.search(line) or (plan is not None and not any(plan[seen:])):
+            # Lines with no placeholder stay exactly as typed: a pasted log or an
+            # indented block sent together with a picture must not be re-wrapped.
+            lines.append(line)
+            continue
+        cleaned = " ".join(_PLACEHOLDERS.sub(take, line).split())
+        if cleaned:
+            lines.append(cleaned)
+    return "\n".join(lines).strip()
+
+
 def extract_text(data: dict[str, Any]) -> str:
     """Fold one callback payload onto the text a person meant to send.
 
@@ -414,6 +489,73 @@ def _looks_like_image(item: dict[str, Any]) -> bool:
     return not declared or "pic" in declared or "img" in declared
 
 
+def _robot_code(data: dict[str, Any]) -> str:
+    """The robot a download code belongs to, when the callback names it.
+
+    Falls back to the configured client id at the point of use: this file's
+    settings already say who the robot is, and a payload that omits the field
+    must not turn every picture into "download refused".
+    """
+    contents = data.get("content") if isinstance(data.get("content"), dict) else {}
+    for source in (data, contents):
+        for key in ("robotCode", "robot_code"):
+            value = str(source.get(key) or "").strip()
+            if value:
+                return value
+    return ""
+
+
+def media_of(data: dict[str, Any]) -> list[dict[str, Any]]:
+    """The pictures and files one callback carries — descriptors, not bytes.
+
+    ``downloadCode`` is a credential, not content: the bytes sit behind two HTTP
+    calls (code → signed URL → bytes). So the read thread only *names* the files
+    here and the worker fetches them after the ack, which is what keeps the
+    three-second budget of the ack intact.
+    """
+    msgtype = str(data.get("msgtype") or "").lower()
+    content = data.get("content") if isinstance(data.get("content"), dict) else {}
+    items: list[dict[str, Any]] = []
+    if msgtype == "picture":
+        code = _download_code(content)
+        if code:
+            items.append(
+                {"download_code": code, "kind": "image", "name": "", "placeholder": True}
+            )
+        return items
+    if msgtype == "file":
+        code = _download_code(content)
+        if code:
+            items.append(
+                {
+                    "download_code": code,
+                    "kind": "file",
+                    "name": str(content.get("fileName") or "").strip(),
+                    "placeholder": True,
+                }
+            )
+        return items
+    if msgtype == "richtext":
+        rich = content.get("richText")
+        for item in rich if isinstance(rich, list) else []:
+            if not isinstance(item, dict):
+                continue
+            code = _download_code(item)
+            if not code:
+                continue
+            items.append(
+                {
+                    "download_code": code,
+                    "kind": "image" if _looks_like_image(item) else "file",
+                    "name": str(item.get("fileName") or "").strip(),
+                    # `extract_text` writes a bracket only for an item with no
+                    # words of its own, so only those descriptors own one.
+                    "placeholder": not item.get("text"),
+                }
+            )
+    return items
+
+
 def parse_callback(data: dict[str, Any], *, require_mention: bool = True) -> dict[str, Any] | None:
     """One robot callback → the message this channel acts on, or ``None``.
 
@@ -428,11 +570,15 @@ def parse_callback(data: dict[str, Any], *, require_mention: bool = True) -> dic
     if kind == "room" and require_mention and not data.get("isInAtList"):
         return None
     text = extract_text(data)
-    if not text:
+    # A picture or a file can arrive with no words at all, and that is still a
+    # message: the panel can show it, so dropping it here would be this channel
+    # deciding a person said nothing.
+    media_items = media_of(data)
+    if not text and not media_items:
         return None
     if kind == "room":
         text = strip_at(text)
-        if not text:
+        if not text and not media_items:
             return None
     sender = str(data.get("senderStaffId") or data.get("senderId") or "")
     return {
@@ -446,12 +592,44 @@ def parse_callback(data: dict[str, Any], *, require_mention: bool = True) -> dic
         # The reply address for *this* message. DingTalk hands out a new one each
         # time, so it is stored with the message and never reused later.
         "reply_token": str(data.get("sessionWebhook") or ""),
+        # What came with the words: descriptors only (see `media_of`).
+        "media": media_items,
+        "robot_code": _robot_code(data),
     }
 
 
 def webhook_body(text: str) -> dict[str, Any]:
     """The reply body DingTalk accepts (``msgtype: text``)."""
     return {"msgtype": "text", "text": {"content": str(text or "")}}
+
+
+def image_body(media_id: str) -> dict[str, Any]:
+    """The reply body that shows a picture already parked at DingTalk.
+
+    ``media_id`` rather than a URL: this panel listens on loopback, so a link it
+    hands out is a link the platform cannot fetch. The bytes travel through
+    DingTalk's own media store instead.
+    """
+    return {"msgtype": "image", "image": {"media_id": str(media_id or "")}}
+
+
+def file_body(media_id: str, name: str) -> dict[str, Any]:
+    """The reply body that hands a file over, under the name it was stored as."""
+    return {
+        "msgtype": "file",
+        "file": {"media_id": str(media_id or ""), "file_name": str(name or "文件")},
+    }
+
+
+def refusal_reason(raw: str) -> str:
+    """The platform's own words for a refused reply, short enough for a chat."""
+    try:
+        thing = json.loads(str(raw or "") or "{}")
+    except ValueError:
+        return ""
+    if not isinstance(thing, dict):
+        return ""
+    return str(thing.get("errmsg") or thing.get("message") or "").strip()[:60]
 
 
 def split_chunks(text: str, size: int = TEXT_CHUNK) -> list[str]:
@@ -630,6 +808,27 @@ def webhook_refused(raw: str) -> bool:
         return True
 
 
+#: Why a chip is a chip, in words a chat can carry. The panel stores reason
+#: *codes* (its bubbles localize them); a DingTalk message cannot ask it to, so
+#: the one place that speaks to a person has to say it in words.
+_SKIP_TEXT = {
+    media.SKIP_TOO_LARGE: "太大",
+    media.SKIP_UNSUPPORTED: "类型不支持",
+    media.SKIP_BAD_DATA: "文件内容不完整",
+    media.SKIP_UNREACHABLE: "没能取到",
+    media.SKIP_TOO_MANY: "数量超过上限",
+}
+
+#: Why a *fetch* stopped, in words a chat can carry. `_SKIP_TEXT` says what the
+#: file is; this says what happened to the attempt, and each case asks for a
+#: different reaction from the person reading it.
+_SKIP_WHY = {
+    media.SKIP_TOO_LARGE: "太大，没有下载",
+    media.SKIP_BAD_DATA: "没取到：文件内容是空的",
+    _TIME_UP: "没取完：这次取文件的时间到了",
+}
+
+
 def peer_key(peer_id: str, agent_id: str) -> str:
     """Conversation key: **one session per (person, agent)**.
 
@@ -668,13 +867,114 @@ def answer_of(session: dict[str, Any]) -> str:
             return text
         if message.get("attachments"):
             # An answer can be pictures or files only (`sessions._absorb`): the
-            # transcript carries it in `attachments`, not in `text`. Calling that
-            # "no answer" would report a failure on a turn that did answer.
-            return "（这一轮的回答是图片或文件，面板的会话里能看到）"
+            # transcript carries it in `attachments`, not in `text`. That turn
+            # *did* answer, so it must not be reported as a failure — but this
+            # returns "" rather than a sentence, because whether those files can
+            # reach DingTalk is known only in `_answer`, which asks
+            # `answer_files` and then actually sends them.
+            return ""
         code = str(message.get("code") or "")
         if code:
             return _NOTE_TEXT.get(code, f"（这一轮没有回答：{code}）")
     return ""
+
+
+def answer_files(session: dict[str, Any]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """This turn's attached answer → ``(sendable, refused)``.
+
+    Only the files of the **last** turn: an agent line before the question
+    belongs to the previous answer, and handing over a file nobody asked for in
+    this turn is worse than one file too few. ``refused`` is kept rather than
+    dropped: a file the panel stored a chip for is something the person is owed
+    a sentence about, and silence there reads as "it was sent".
+    """
+    if session.get("state") == WORKING:
+        # The same rule `answer_of` follows: a turn that is still running has no
+        # answer yet. Sending the files an interim message already carries would
+        # report a half-finished turn as finished — and, under `_LONG`, it would
+        # suppress the sentence that says the channel stopped watching.
+        return [], []
+    messages = session.get("messages") or []
+    start = 0
+    for index, message in enumerate(messages):
+        if message.get("role") == "user":
+            start = index + 1
+    sendable: list[dict[str, Any]] = []
+    refused: list[dict[str, Any]] = []
+    for message in messages[start:]:
+        if message.get("role") not in ("agent", "error"):
+            continue
+        for item in message.get("attachments") or []:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            (refused if item.get("skipped") else sendable).append(item)
+    return sendable, refused
+
+
+def media_note(files: list[dict[str, Any]], refused: list[dict[str, Any]]) -> str:
+    """One sentence about what an answer carries, for a turn without words."""
+    images = sum(1 for item in files if str(item.get("mime") or "") in media.IMAGE_TYPES)
+    others = len(files) - images
+    parts = []
+    if images:
+        parts.append(f"{images} 张图片")
+    if others:
+        parts.append(f"{others} 个文件")
+    sentence = f"（这一轮的回答是{'、'.join(parts)}）" if parts else ""
+    if refused:
+        reasons = "、".join(
+            sorted({_SKIP_TEXT.get(str(item.get("skipped")), "没能存储") for item in refused})
+        )
+        if sentence:
+            tail = f"（另有 {len(refused)} 个文件没法发到钉钉：{reasons}）"
+            sentence = f"{sentence}{tail}"
+        else:
+            # Nothing precedes it: "另有" would point at a sentence that is not
+            # there, so this one stands on its own.
+            sentence = f"（{len(refused)} 个文件没法发到钉钉：{reasons}）"
+    return sentence
+
+
+#: The panel's refusals of an *incoming* attachment. Every one of them means
+#: "these files cannot be stored" — never "the words cannot be sent" — so the
+#: words go on alone and the files are named in one sentence.
+_ATTACHMENT_REFUSALS = frozenset(
+    {
+        "agent_no_image_input",
+        "attachment_too_large",
+        "attachment_unsupported",
+        "attachment_bad_data",
+        "attachment_type_mismatch",
+        "too_many_attachments",
+    }
+)
+
+
+def attachment_refusal(code: str) -> bool:
+    """Whether this panel error is about the files rather than the message."""
+    return str(code or "") in _ATTACHMENT_REFUSALS
+
+
+def refused_note(text: str, code: str) -> str:
+    """The words, plus one sentence about the files that did not come along."""
+    why = "这个智能体不收图片" if code == "agent_no_image_input" else "附件没能发过去"
+    return f"{text}\n\n（{why}，文字照常发了）".strip()
+
+
+def limit_of(service: Any, name: str, fallback: int) -> int:
+    """One of the panel's own limits, or this channel's default when it has none.
+
+    Read instead of copied: the panel re-checks every attachment with
+    ``media.prepare``, so a channel that downloads to a *different* size would
+    spend a download on bytes the panel then refuses — and the refusal would be
+    read by the person as "the message failed".
+    """
+    settings = getattr(service, "settings", None)
+    try:
+        value = int(getattr(settings, name, fallback) or fallback)
+    except (TypeError, ValueError):
+        return fallback
+    return value if value > 0 else fallback
 
 
 class Denied(Exception):
@@ -1305,7 +1605,28 @@ class DingTalkChannel:
             # live. A mark's copy is frozen at the moment its command finished, so
             # using it would open a brand-new conversation for every message after
             # the first (`set_peer` writes land in the store, not in an old copy).
-            session = self._converse(agent_id, self.store.get().peers.get(key, ""), message)
+            attachments, notes, drop = self._fetch_media(gen, message)
+            if notes:
+                # The download happens here, before the panel sees the message,
+                # because the panel takes one text + one set of files: a note
+                # that arrives as a second message would be a second turn.
+                message = dict(message)
+                words = str(message.get("text") or "")
+                all_lines = ([words] if words else []) + list(notes)
+                message["text"] = "\n\n".join(all_lines).strip()
+                # The person who sent the file is the one who needs to hear that
+                # it did not come along. Telling the agent only would leave
+                # somebody waiting for an answer about a picture nobody saw.
+                # A note is not the answer: it must not consume the "处理中" card
+                # the answer will finish. The track rides on `message`, and
+                # `_send_card` pops it from whatever dict it is handed — so the
+                # note goes out through a copy that does not carry it.
+                note_message = dict(message)
+                note_message.pop("card_track", None)
+                self._reply(gen, self._with_fresh_webhook(note_message, gen), "\n".join(notes))
+            session = self._converse(
+                agent_id, self.store.get().peers.get(key, ""), message, attachments, drop
+            )
             session, why = self._settle(session, gen)
         except PanelError as exc:
             # The words come from the panel's own catalog, so the person reads
@@ -1340,10 +1661,11 @@ class DingTalkChannel:
             self._close_pending(gen, message)
             return
         answer = answer_of(session)
+        files, refused = answer_files(session)
         # `failed` = this turn will not produce words. The card has to end in its
         # error state then; leaving it on "处理中" is a claim that is not true.
         failed = False
-        if not answer:
+        if not answer and not files and not refused:
             if why == _LONG:
                 # Still running when the valve opened: one true sentence about how
                 # long it has run and that this channel stopped watching. It points
@@ -1361,21 +1683,453 @@ class DingTalkChannel:
                 # The turn is over and left nothing this person can read.
                 failed = True
                 answer = NO_ANSWER_TEXT
-        self._reply(gen, self._with_fresh_webhook(message, gen), answer, error=failed)
+        elif answer:
+            # Words, and maybe files after them. The note names only what will
+            # *not* arrive: what does arrive needs no announcement.
+            note = media_note([], refused) if refused else ""
+            answer = f"{answer}\n\n{note}".strip() if note else answer
+        else:
+            # The files **are** the answer. Saying so beats "（这一轮没有回答）"
+            # on a turn that plainly answered, and the sending below is what
+            # stops this sentence from being the brush-off it replaces.
+            answer = media_note(files, refused)
+            failed = not files
+        fresh = self._with_fresh_webhook(message, gen)
+        self._reply(gen, fresh, answer, error=failed)
+        if files:
+            _sent, why = self._send_files(gen, fresh, files)
+            if why:
+                # A file that did not arrive is a fact the person needs: the
+                # sentence above promised them, so one line says which fell out.
+                self._reply(gen, fresh, f"（{'；'.join(why)}）")
 
-    def _converse(self, agent_id: str, session_id: str, message: dict[str, Any]) -> dict[str, Any]:
-        """Send the text into the existing conversation, or open a new one."""
+    def _converse(
+        self,
+        agent_id: str,
+        session_id: str,
+        message: dict[str, Any],
+        attachments: list[dict[str, Any]] | None = None,
+        drop: list[bool] | None = None,
+    ) -> dict[str, Any]:
+        """Send this into the existing conversation, or open a new one.
+
+        ``attachments`` are the files downloaded for this message, in the shape
+        the panel's API takes (``{"data": base64, "mime", "name"}``). They are
+        handed over as they are: sniffing, storing and the card's
+        ``accepts_images`` check all live in ``SessionService`` already, and a
+        second opinion here is how the two drift apart.
+        """
         text = str(message.get("text") or "")
+        sending = list(attachments or [])
+        if sending:
+            # The files speak for themselves now, so the bracket that stood in
+            # for them goes: one message, not the same one twice. `drop` is what
+            # `_fetch_media` saw arrive, bracket by bracket.
+            text = drop_placeholders(text, drop)
         if session_id:
             try:
-                return self.sessions.send(session_id, text)
+                return self.sessions.send(session_id, text, attachments=sending or None)
             except PanelError as exc:
+                if sending and attachment_refusal(exc.code):
+                    # `agent_no_image_input` refuses *pictures*: a text file in the
+                    # same message is still welcome, and dropping it alongside them
+                    # made a staged `.txt` unsendable.
+                    keep = (
+                        [
+                            item
+                            for item in sending
+                            if str(item.get("mime") or "") not in media.IMAGE_TYPES
+                        ]
+                        if exc.code == "agent_no_image_input"
+                        else []
+                    )
+                    if keep:
+                        log.info(
+                            "dingtalk agent %s refused the pictures (%s); sending the rest",
+                            agent_id,
+                            exc.code,
+                        )
+                        try:
+                            return self.sessions.send(
+                                session_id,
+                                refused_note(text, exc.code) if text.strip() else "",
+                                attachments=keep,
+                            )
+                        except PanelError as again:
+                            # A second refusal is about the files that were left,
+                            # not the ones already dropped: the words still go.
+                            log.info(
+                                "dingtalk agent %s refused the rest as well (%s)",
+                                agent_id,
+                                again.code,
+                            )
+                            if not text.strip():
+                                raise again from exc
+                    if text.strip():
+                        # Nothing but pictures was refused: the words still reach
+                        # the agent, and one sentence says what did not.
+                        log.info(
+                            "dingtalk agent %s refused the files (%s); sending words only",
+                            agent_id,
+                            exc.code,
+                        )
+                        try:
+                            return self.sessions.send(
+                                session_id, refused_note(text, exc.code), attachments=None
+                            )
+                        except PanelError as again:
+                            if attachment_refusal(again.code):
+                                # A refusal is not a dead conversation, and opening a
+                                # new one would meet the same refusal: the panel's
+                                # own sentence is the whole truth.
+                                raise again from exc
+                            # The conversation itself is gone (deleted in the panel,
+                            # agent removed). Falling through opens a new one,
+                            # exactly as an error on the first send does — escaping
+                            # here would cost the person their message.
+                            log.info(
+                                "dingtalk session %s unusable on the retry (%s); opening a new one",
+                                session_id,
+                                again.code,
+                            )
+                    else:
+                        # No words, and nothing the agent will take: there is no
+                        # text-only conversation to open. `_answer` says what the
+                        # panel said, which is the whole truth here.
+                        raise
                 # Deleted in the panel, or the agent behind it was removed. Neither
                 # is worth quoting into the chat: the useful outcome is a new
                 # conversation, and the old one is already gone where it went.
                 log.info("dingtalk session %s unusable (%s); opening a new one", session_id, exc)
         title = f"钉钉 · {str(message.get('display') or '').strip()}".strip()[:80]
-        return self.sessions.create(agent_id, text=text, title=title)
+        try:
+            return self.sessions.create(
+                agent_id, text=text, attachments=sending or None, title=title
+            )
+        except PanelError as exc:
+            # A new conversation sends its first message for us, so it meets the
+            # same refusal — and the words must still reach an agent that takes
+            # no pictures, exactly as they do in a conversation already open.
+            # Without words there is nothing to fall back *to*: fabricating a
+            # sentence would put words in this person's mouth and spend a turn on
+            # them. The refusal then reaches `_answer`, which says it in the
+            # panel's own words.
+            if not sending or not attachment_refusal(exc.code):
+                raise
+            keep = (
+                [item for item in sending if str(item.get("mime") or "") not in media.IMAGE_TYPES]
+                if exc.code == "agent_no_image_input"
+                else []
+            )
+            if keep:
+                log.info(
+                    "dingtalk agent %s refused the pictures (%s); opening with the rest",
+                    agent_id,
+                    exc.code,
+                )
+                try:
+                    return self.sessions.create(
+                        agent_id,
+                        text=refused_note(text, exc.code) if text.strip() else "",
+                        attachments=keep,
+                        title=title,
+                    )
+                except PanelError as again:
+                    log.info(
+                        "dingtalk agent %s refused the rest as well (%s)", agent_id, again.code
+                    )
+                    if not text.strip():
+                        raise again from exc
+            if not text.strip():
+                raise
+            log.info("dingtalk agent %s refused the files (%s); opening text-only", agent_id, exc.code)
+            return self.sessions.create(agent_id, text=refused_note(text, exc.code), title=title)
+
+    # -- media ---------------------------------------------------------
+
+    def _fetch_media(
+        self, gen: _Generation, message: dict[str, Any]
+    ) -> tuple[list[dict[str, Any]], list[str], list[bool]]:
+        """Download what this message carries → ``(attachments, notes, drop)``.
+
+        On the worker, never on the read thread: a picture costs two HTTP calls,
+        and the platform gives three seconds for the ack of the next frame.
+        Every file that cannot come along becomes a sentence in ``notes`` —
+        a picture that vanishes quietly leaves a person wondering whether it was
+        ever sent.
+
+        ``drop`` is one flag per *bracket* in the text, in the order the brackets
+        appear: whether the bytes behind that bracket actually arrived. A failed
+        download keeps its bracket, so its note has something to point at.
+        """
+        descriptors = [item for item in (message.get("media") or []) if isinstance(item, dict)]
+        if not descriptors:
+            return [], [], []
+        notes: list[str] = []
+        limit_bytes = limit_of(self.sessions, "max_image_bytes", INBOUND_BYTES)
+        limit_count = limit_of(self.sessions, "max_images_per_message", INBOUND_MAX)
+        if len(descriptors) > limit_count:
+            notes.append(f"（这条消息带了 {len(descriptors)} 个文件，只取了前 {limit_count} 个）")
+            descriptors = descriptors[:limit_count]
+        robot = str(message.get("robot_code") or "") or gen.config.client_id
+        deadline = time.monotonic() + MEDIA_TOTAL
+        attachments: list[dict[str, Any]] = []
+        drop: list[bool] = []
+        for item in descriptors:
+            # `finally` is what keeps `drop` aligned with the text: every way out
+            # of this body — the successes and the four `continue`s below — records
+            # one flag, and only for the descriptors that own a bracket.
+            arrived = False
+            try:
+                name = str(item.get("name") or "").strip()
+                label = name or ("图片" if str(item.get("kind") or "") == "image" else "文件")
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    notes.append(f"（{label}没取完：这次取文件的时间到了）")
+                    continue
+                code = str(item.get("download_code") or "")
+                data: bytes | None = None
+                problem = media.SKIP_UNREACHABLE
+                try:
+                    url = self._download_url(gen, code, robot, timeout=remaining)
+                    left = deadline - time.monotonic()
+                    if url and left > 0:
+                        data, problem = self._download_bytes(url, limit_bytes, timeout=left)
+                    elif url:
+                        # The code resolved, the budget did not survive it.
+                        problem = _TIME_UP
+                except httpx.TimeoutException as exc:
+                    # The clock, not a dead address: `left` can be a fraction of a
+                    # second once the code call has eaten the budget, and "the link
+                    # expired" would send somebody chasing the wrong problem.
+                    log.warning("dingtalk media download timed out: %s", exc)
+                    problem = _TIME_UP
+                except Exception as exc:  # noqa: BLE001 - one file is not worth the turn
+                    log.warning("dingtalk media download failed: %s", exc)
+                if data is None:
+                    # A file that was too large never got downloaded, and one that
+                    # ran out of time is not a broken address: "the address did not
+                    # work" would send somebody chasing a problem that is not there.
+                    why = _SKIP_WHY.get(
+                        problem, "没取到：钉钉给的下载地址打不通，或者已经过期"
+                    )
+                    notes.append(f"（{label}{why}）")
+                    continue
+                # There is no declared type to go on: a DingTalk callback names a
+                # file but never a MIME type, so the bytes decide. `intake` sniffs,
+                # and what it found is what sorts image from document below.
+                taken = media.intake(data, name=name, max_bytes=limit_bytes)
+                prepared = taken.prepared
+                if prepared is None:
+                    reason = _SKIP_TEXT.get(str(taken.reason), "没法带上")
+                    notes.append(f"（{label}{reason}）")
+                    continue
+                if prepared.mime not in media.IMAGE_TYPES and prepared.mime != media.TEXT_MIME:
+                    # `intake` is the agent→panel policy and keeps documents too; a
+                    # message from a **person** is held to `media.prepare`, which
+                    # takes pictures and text only. Handing a PDF over would turn the
+                    # whole message — words included — into a 415, so it is said here.
+                    notes.append(f"（{label}发不过去：钉钉这边只收图片和文字文件）")
+                    continue
+                attachments.append(
+                    {"data": prepared.b64, "mime": prepared.mime, "name": prepared.name}
+                )
+                arrived = True
+            finally:
+                if item.get("placeholder", True):
+                    drop.append(arrived)
+        return attachments, notes, drop
+
+    def _download_url(
+        self, gen: _Generation, code: str, robot: str, *, timeout: float = MEDIA_TIMEOUT
+    ) -> str:
+        """One ``downloadCode`` → the signed URL its bytes live behind."""
+        if not code:
+            return ""
+        response = httpx.post(
+            MESSAGE_FILES_API,
+            json={"downloadCode": code, "robotCode": robot},
+            headers=self._card_headers(self.access_token(gen)),
+            timeout=timeout,
+        )
+        if response.status_code >= 400:
+            log.warning(
+                "dingtalk download code refused: HTTP %s %s",
+                response.status_code,
+                response.text[:200],
+            )
+            return ""
+        try:
+            payload = response.json()
+        except ValueError:
+            return ""
+        if not isinstance(payload, dict):
+            return ""
+        for key in ("downloadUrl", "downLoadUrl", "download_url"):
+            url = str(payload.get(key) or "").strip()
+            if url:
+                return url
+        # A 200 with no address is the platform saying no in the body (an expired
+        # code, the wrong robot): the panel log is the only place that reason can
+        # survive, because the chat only gets "the address did not work".
+        log.warning("dingtalk download code returned no URL: %s", str(response.text)[:200])
+        return ""
+
+    def _download_bytes(
+        self, url: str, limit: int, *, timeout: float = MEDIA_TIMEOUT
+    ) -> tuple[bytes | None, str]:
+        """Fetch these bytes → ``(bytes, "")``, or ``(None, why)``.
+
+        Streaming, because the download URL belongs to somebody else's CDN: read
+        a 500 MB body into memory only to refuse it afterwards, and the size limit
+        has bought nothing. Redirects are not followed — the URL is signed for one
+        object, and chasing one would hand the request, and its signature,
+        somewhere this channel never chose.
+        """
+        if not url:
+            return None, media.SKIP_UNREACHABLE
+        with httpx.stream("GET", url, timeout=timeout, follow_redirects=False) as response:
+            # 3xx included: a redirect is not followed (see above), so its body
+            # would be read as the file — and an HTML error page sniffs as text,
+            # which `intake` would then keep as the attachment.
+            if response.status_code >= 300:
+                log.warning("dingtalk media URL answered HTTP %s", response.status_code)
+                return None, media.SKIP_UNREACHABLE
+            buffer = bytearray()
+            # `timeout` reaches httpx as a per-chunk deadline, so a CDN that
+            # trickles bytes just inside it would hold this channel's single
+            # worker — and `gen.busy` — for as long as it likes. The budget is
+            # for the whole body, so it is checked here, not handed over.
+            deadline = time.monotonic() + timeout
+            for chunk in response.iter_bytes(65536):
+                buffer.extend(chunk)
+                if len(buffer) > limit:
+                    log.warning("dingtalk media exceeded %d bytes; not fetched", limit)
+                    return None, media.SKIP_TOO_LARGE
+                if time.monotonic() > deadline:
+                    log.warning("dingtalk media read past its deadline; not fetched")
+                    return None, _TIME_UP
+            return (bytes(buffer), "") if buffer else (None, media.SKIP_BAD_DATA)
+
+    def _upload(
+        self, gen: _Generation, data: bytes, mime: str, name: str, *, timeout: float = MEDIA_TIMEOUT
+    ) -> str:
+        """Park these bytes at DingTalk → ``media_id`` ("" when refused).
+
+        Only the panel's own copy goes out: this never fetches a URL an agent
+        named, so a reply cannot turn this channel into a proxy for something
+        nobody chose to store. ``type`` is the platform's two-bucket split, taken
+        from the type sniffed when the bytes were accepted — never from a name.
+        """
+        kind = "image" if str(mime or "") in media.IMAGE_TYPES else "file"
+        response = httpx.post(
+            MEDIA_UPLOAD_API,
+            params={"access_token": self.access_token(gen), "type": kind},
+            files={"media": (str(name or "file"), data, str(mime or "application/octet-stream"))},
+            headers={"user-agent": self.user_agent},
+            timeout=timeout,
+        )
+        if response.status_code >= 400:
+            log.warning(
+                "dingtalk media upload refused: HTTP %s %s",
+                response.status_code,
+                response.text[:200],
+            )
+            return ""
+        try:
+            payload = response.json()
+        except ValueError:
+            return ""
+        if not isinstance(payload, dict):
+            return ""
+        try:
+            errcode = int(payload.get("errcode") or 0)
+        except (TypeError, ValueError):
+            errcode = 1
+        if errcode != 0:
+            log.warning("dingtalk media upload refused: %s", str(response.text)[:200])
+            return ""
+        return str(payload.get("media_id") or "").strip()
+
+    def _send_files(
+        self, gen: _Generation, message: dict[str, Any], files: list[dict[str, Any]]
+    ) -> tuple[int, list[str]]:
+        """Send this answer's files → ``(sent, failures)``; one failing costs one.
+
+        Each file is read, parked and sent on its own: a picture that uploads
+        fine must not be dropped because the next one is a type the platform will
+        not take. ``failures`` is prose for the chat, because a missing file with
+        no explanation reads as "sent".
+        """
+        webhook = str(message.get("reply_token") or "")
+        if not webhook:
+            return 0, ["没有回话地址，文件发不出去"]
+        sent = 0
+        failures: list[str] = []
+        # The same budget as the inbound side, for the same reason: `gen.busy` is
+        # held for all of `_answer`, so four files at two calls each could keep
+        # this channel's single worker for minutes and answer everybody else with
+        # the busy note. Whatever is left over is said in one sentence, not lost.
+        deadline = time.monotonic() + MEDIA_TOTAL
+        for index, item in enumerate(files):
+            left = deadline - time.monotonic()
+            if left <= 0:
+                failures.append(f"还有 {len(files) - index} 个文件没时间发了")
+                break
+            name = str(item.get("name") or "").strip() or "文件"
+            # The read belongs inside the same promise as the sending: this worker
+            # shares the database with the one that answered, so a locked table, a
+            # row without bytes or an id that is not a number are all real shapes
+            # here — and any of them must cost one file, not the rest of the list.
+            try:
+                stored = self.sessions.attachment(int(item.get("id") or 0))
+                payload = bytes(stored["data"]) if stored else b""
+            except Exception as exc:  # noqa: BLE001 - one file must not sink the rest
+                log.warning("dingtalk attachment %r could not be read: %s", item.get("id"), exc)
+                failures.append(f"{name} 在面板里读不出来")
+                continue
+            if not stored or not payload:
+                failures.append(f"{name} 在面板里已经没有了")
+                continue
+            mime = str(stored.get("mime") or "")
+            picture = mime in media.IMAGE_TYPES
+            try:
+                media_id = self._upload(
+                    gen, payload, mime, name, timeout=max(1.0, min(MEDIA_TIMEOUT, left))
+                )
+            except Exception as exc:  # noqa: BLE001 - one file must not sink the rest
+                log.warning("dingtalk media upload failed: %s", exc)
+                media_id = ""
+            if not media_id:
+                failures.append(f"{name} 没能上传到钉钉")
+                continue
+            body = image_body(media_id) if picture else file_body(media_id, name)
+            left = deadline - time.monotonic()
+            if left <= 0:
+                failures.append(f"{name} 传上去了，但没时间发了")
+                continue
+            try:
+                response = httpx.post(
+                    webhook,
+                    json=body,
+                    headers={"user-agent": self.user_agent},
+                    timeout=max(1.0, min(MEDIA_TIMEOUT, left)),
+                )
+            except Exception as exc:  # noqa: BLE001 - same rule as text replies
+                log.warning("dingtalk media reply failed: %s", exc)
+                failures.append(f"{name} 没能发出来")
+                continue
+            if response.status_code >= 400 or webhook_refused(response.text):
+                log.warning(
+                    "dingtalk media reply refused: HTTP %s %s",
+                    response.status_code,
+                    response.text[:200],
+                )
+                reason = refusal_reason(response.text)
+                failures.append(f"{name} 钉钉没收" + (f"（{reason}）" if reason else ""))
+                continue
+            sent += 1
+        return sent, failures
 
     def _settle(
         self, session: dict[str, Any], gen: _Generation
