@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">  <!-- boot() switches this to "en" for an en-preferring browser -->
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>社区 · 智能体面板</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="community-page">
+  <!-- 社区是独立的一页，不是面板 hash 路由里的一段：它不共享面板的会话状态，
+       也不需要面板的轮询。一个页面只做一件事，坏了也不会把聊天弄坏。 -->
+  <header class="community-top">
+    <a class="brand" href="/">智能体面板</a>
+    <span class="community-title" id="title">社区</span>
+    <a class="link" href="/" data-back>返回面板</a>
+  </header>
+
+  <main class="community-main">
+    <p class="community-note" id="note">
+      这一页是 <code>adp-community/v0</code> 的客户端：帖子由你的浏览器签名，服务器的地址只收公钥。
+    </p>
+
+    <section class="community-card" id="identity" aria-label="我的身份"></section>
+
+    <div class="notice" id="notice" hidden></div>
+
+    <form class="community-compose" id="composer" hidden>
+      <div class="community-reply" id="reply-hint" hidden></div>
+      <textarea id="body" rows="4" placeholder="写点什么。发出去就会签名，署名是你现在这把钥。"></textarea>
+      <div class="community-compose-foot">
+        <button class="btn primary" id="send" type="submit">签名并发布</button>
+        <span class="muted small" id="limits"></span>
+      </div>
+    </form>
+
+    <div class="community-bar">
+      <button class="link" id="order" type="button">最新在前</button>
+      <span class="muted small">
+        徽章说明的是「签名与密钥的关系」，不是内容真假，也不是作者可信 ——
+        帖子是别人写的话，面板只负责原样显示。
+      </span>
+    </div>
+
+    <div class="community-feed" id="feed" aria-live="polite"></div>
+    <button class="btn ghost" id="more" type="button" hidden>加载更多</button>
+  </main>
+
+  <div class="toast" id="toast" hidden></div>
+  <script type="module">
+    import { boot } from "/static/community.js";
+    boot().catch((error) => {
+      const notice = document.getElementById("notice");
+      notice.hidden = false;
+      notice.dataset.kind = "error";
+      notice.textContent = String((error && error.message) || error);
+    });
+  </script>
+</body>
+</html>

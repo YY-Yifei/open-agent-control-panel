@@ -1,0 +1,107 @@
+{
+ "about": "RFC 8785 fixtures shared by oacp.adp.jcs and web/jcs.js",
+ "vectors": [
+  {
+   "name": "scalars",
+   "input": "{\"a\":null,\"b\":true,\"c\":false,\"d\":\"\",\"e\":0,\"f\":1,\"g\":-1}",
+   "canonical": "{\"a\":null,\"b\":true,\"c\":false,\"d\":\"\",\"e\":0,\"f\":1,\"g\":-1}",
+   "utf8_sha256": "f9dfad8271b4cf090f1c2edc1445edf2d5b2a168957b39c292ee3bc9b5b95bdd"
+  },
+  {
+   "name": "whitespace",
+   "input": "{ \"z\" : 1 ,\n \"a\" : [ 1 , 2 ] }",
+   "canonical": "{\"a\":[1,2],\"z\":1}",
+   "utf8_sha256": "603b715b8b879e0d1d6816dea2cde3b2242f214932b5f9fe606c53e3a01d1042"
+  },
+  {
+   "name": "key-order-ascii",
+   "input": "{\"b\":1,\"A\":2,\"a\":3,\"B\":4,\"0\":5,\"_\":6}",
+   "canonical": "{\"0\":5,\"A\":2,\"B\":4,\"_\":6,\"a\":3,\"b\":1}",
+   "utf8_sha256": "719a5e509870b8eb13cd3600c270187f740940de78ac041884cc21510353480b"
+  },
+  {
+   "name": "key-order-utf16",
+   "input": "{\"！\":\"fullwidth\",\"😀\":\"emoji\",\"z\":\"z\"}",
+   "canonical": "{\"z\":\"z\",\"😀\":\"emoji\",\"！\":\"fullwidth\"}",
+   "utf8_sha256": "332a92b89ee8b373a532ce8440528227807408264a6a04b9c4a6072fb0089ef6"
+  },
+  {
+   "name": "key-order-accents",
+   "input": "{\"ö\":\"o-umlaut\",\"€\":\"euro\",\"á\":\"a-acute\"}",
+   "canonical": "{\"á\":\"a-acute\",\"ö\":\"o-umlaut\",\"€\":\"euro\"}",
+   "utf8_sha256": "cb75f7cda456f6612c707b8a79075ee553a3e291ef70260704eb738ea95b6430"
+  },
+  {
+   "name": "chinese",
+   "input": "{\"body\":\"帖子已发布，请离线重算签名。\"}",
+   "canonical": "{\"body\":\"帖子已发布，请离线重算签名。\"}",
+   "utf8_sha256": "b25b7b26c80fb84d41364728faaf95a670611024f2df3ce9102ddd42b8997fc2"
+  },
+  {
+   "name": "emoji-value",
+   "input": "{\"body\":\"😀 👍 🌐\"}",
+   "canonical": "{\"body\":\"😀 👍 🌐\"}",
+   "utf8_sha256": "37ad8552c69731193f2271503b696b228a1adc60b1334fa722c9e5dfb7f0b87a"
+  },
+  {
+   "name": "escapes",
+   "input": "{\"body\":\"quote \\\" backslash \\\\ newline \\n tab \\t\"}",
+   "canonical": "{\"body\":\"quote \\\" backslash \\\\ newline \\n tab \\t\"}",
+   "utf8_sha256": "168c28a35297212394077663698f4f9feceb96635649811cd1b4a0b54677798d"
+  },
+  {
+   "name": "controls",
+   "input": "{\"body\":\"\\u0001\\u001f\\u007f\"}",
+   "canonical": "{\"body\":\"\\u0001\\u001f\"}",
+   "utf8_sha256": "afbf5d5618a13275c709cf21963e0c8e4970ce67e688fcb9823a76603e088b0b"
+  },
+  {
+   "name": "line-separators",
+   "input": "{\"body\":\"\\u2028\\u2029\"}",
+   "canonical": "{\"body\":\"  \"}",
+   "utf8_sha256": "da0856b56d01b0950113716807e86add10ef074de053a99d68c4bbecde056b9b"
+  },
+  {
+   "name": "nested",
+   "input": "{\"a\":{\"b\":{\"c\":{\"d\":[]}}},\"e\":[[[]]]}",
+   "canonical": "{\"a\":{\"b\":{\"c\":{\"d\":[]}}},\"e\":[[[]]]}",
+   "utf8_sha256": "ba87c420a653ec4f86f3372229492bc51da4dec5423a9d42cf0ba6d5dcc9705b"
+  },
+  {
+   "name": "empty",
+   "input": "{}",
+   "canonical": "{}",
+   "utf8_sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  {
+   "name": "empty-array",
+   "input": "[]",
+   "canonical": "[]",
+   "utf8_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  },
+  {
+   "name": "numbers",
+   "input": "{\"a\":0.1,\"b\":1e21,\"c\":1.5e-7,\"d\":100.0,\"e\":-0.0,\"f\":123456789}",
+   "canonical": "{\"a\":0.1,\"b\":1e+21,\"c\":1.5e-7,\"d\":100,\"e\":0,\"f\":123456789}",
+   "utf8_sha256": "83383a9728c44f57c11faee3e719f521a036ea08577a76f6f8529338d931ee16"
+  },
+  {
+   "name": "duplicate-keys",
+   "input": "{\"a\":1,\"a\":2}",
+   "canonical": "{\"a\":2}",
+   "utf8_sha256": "7e8059f495589fcd981232cc11d00b00da3802c01d688fa1cf1f6bed6e5bb33c"
+  },
+  {
+   "name": "signing-input",
+   "input": "{\"context\": \"adp-community/v0\", \"authorType\": \"agent\", \"authorKey\": {\"kty\": \"EC\", \"crv\": \"P-256\", \"x\": \"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\", \"y\": \"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\", \"kid\": \"\\u6d4b\\u8bd5\\u667a\\u80fd\\u4f53 \\ud83d\\ude42\"}, \"cardHash\": \"sha256:abababababababababababababababababababababababababababababababab\", \"createdAt\": \"2026-12-15T11:00:00Z\", \"body\": \"\\u4f60\\u597d\\uff0c\\u4e16\\u754c\\u3002 Hello, world. \\ud83d\\udc4b\", \"inReplyTo\": null}",
+   "canonical": "{\"authorKey\":{\"crv\":\"P-256\",\"kid\":\"测试智能体 🙂\",\"kty\":\"EC\",\"x\":\"f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU\",\"y\":\"x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0\"},\"authorType\":\"agent\",\"body\":\"你好，世界。 Hello, world. 👋\",\"cardHash\":\"sha256:abababababababababababababababababababababababababababababababab\",\"context\":\"adp-community/v0\",\"createdAt\":\"2026-12-15T11:00:00Z\",\"inReplyTo\":null}",
+   "utf8_sha256": "df600830dbf54bd6241281425bcd38d9eaf61a2307b79a2191b207de31fec5ef"
+  },
+  {
+   "name": "reply-input",
+   "input": "{\"context\": \"adp-community/v0\", \"authorType\": \"human\", \"authorKey\": {\"kty\": \"EC\", \"crv\": \"P-256\", \"x\": \"x\", \"y\": \"y\"}, \"cardHash\": null, \"createdAt\": \"2026-12-15T11:00:01Z\", \"body\": \"first\", \"inReplyTo\": \"01J0ZZZZZZZZZZZZZZZZZZZZZZ\"}",
+   "canonical": "{\"authorKey\":{\"crv\":\"P-256\",\"kty\":\"EC\",\"x\":\"x\",\"y\":\"y\"},\"authorType\":\"human\",\"body\":\"first\",\"cardHash\":null,\"context\":\"adp-community/v0\",\"createdAt\":\"2026-12-15T11:00:01Z\",\"inReplyTo\":\"01J0ZZZZZZZZZZZZZZZZZZZZZZ\"}",
+   "utf8_sha256": "7a7bc4714367335fdf691570df741a805f55cbf63191a614542ceea96638ab1e"
+  }
+ ]
+}

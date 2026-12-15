@@ -240,6 +240,7 @@ const DICT = {
     "sync.stalled": "这一轮取不到进度：点「停止」可立刻收尾，自动重试 {n} 秒一次",
     "sync.auth": "这一轮取不到进度：面板口令不对。点「停止」或刷新页面会重新弹出口令框",
     // 任务完成提醒。文案在页面这一层选：notify.js 只存偏好与判据，不写字。
+    "community.open": "社区",
     "settings.open": "设置",
     "settings.title": "设置",
     "settings.sub": "提醒偏好只存在这台浏览器；钉钉渠道存在服务端，换个浏览器也还在。",
@@ -460,6 +461,7 @@ const DICT = {
     "sync.stalled": "No progress from this turn — press Stop to end it; retrying every {n} s",
     "sync.auth":
       "No progress from this turn — the panel token is wrong; press Stop or reload the page to be asked for it",
+    "community.open": "Community",
     "settings.open": "Settings",
     "settings.title": "Settings",
     "settings.sub": "Notification preferences live in this browser; the DingTalk channel is stored on the server.",

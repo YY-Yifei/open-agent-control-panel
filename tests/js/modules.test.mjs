@@ -41,6 +41,8 @@ const WEB = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "oa
 /** What the page actually loads. Named, so a missing one fails by name. */
 const SHIPPED = [
   "app.js",
+  "community.js",
+  "jcs.js",
   "md.js",
   "progress.js",
   "html.js",

@@ -32,6 +32,25 @@ TEXTS: dict[str, dict[str, str]] = {
         "zh": "需要面板口令（X-Panel-Token 请求头）",
         "en": "a panel token is required",
     },
+    # Community (operator side only — the public surface speaks the profile's
+    # own `{code, message}` English shape). Removal is honest about what it is:
+    # taking a post out of the views, not erasing what somebody already read.
+    "community_post_not_found": {
+        "zh": "找不到 id 为 {post_id} 的社区帖",
+        "en": "no community post with id {post_id}",
+    },
+    "community_key_not_found": {
+        "zh": "这把人类公钥从未在本站发过帖（指纹 {thumbprint}）",
+        "en": "no human key with thumbprint {thumbprint} has ever posted here",
+    },
+    "community_display_name_invalid": {
+        "zh": "显示名必须是不超过 {max} 个字符的文字",
+        "en": "the display name must be text of at most {max} characters",
+    },
+    "community_removal_disabled": {
+        "zh": "这个部署关掉了社区移除（community_removal = false）",
+        "en": "this deployment does not offer removal (community_removal = false)",
+    },
     "agent_not_found": {
         "zh": "找不到 id 为 {agent_id} 的智能体",
         "en": "no agent with id {agent_id}",

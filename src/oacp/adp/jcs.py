@@ -17,9 +17,21 @@ from typing import Any
 CARD_HASH_PREFIX = "sha256:"
 
 
+def _require_well_formed(text: str) -> str:
+    """Refuse text JSON cannot carry: a surrogate with no pair.
+
+    RFC 8785 canonicalizes *Unicode string* values, and a lone surrogate is not
+    one. Leaving it to the codec turns a malformed request into a traceback that
+    looks like a server fault, so it is refused here, by name.
+    """
+    if any(0xD800 <= ord(char) <= 0xDFFF for char in text):
+        raise ValueError("JCS requires well-formed Unicode; a lone surrogate is not JSON text")
+    return text
+
+
 def _utf16_key(name: str) -> bytes:
     """JCS orders object keys by UTF-16 code units, not by code points."""
-    return name.encode("utf-16-be")
+    return _require_well_formed(name).encode("utf-16-be")
 
 
 def _number(value: float) -> str:
@@ -44,7 +56,7 @@ def _canonical(value: Any) -> str:
     if value is False:
         return "false"
     if isinstance(value, str):
-        return json.dumps(value, ensure_ascii=False)
+        return json.dumps(_require_well_formed(value), ensure_ascii=False)
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):

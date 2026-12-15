@@ -1,0 +1,227 @@
+/* The page's logic, without the page.
+ *
+ * `community.js` is imported in a process with no `document` on purpose: the
+ * module must not do anything at import time, and everything that decides *what
+ * gets signed* has to be reachable from a test. The DOM half is `boot()`, which
+ * is not called here.
+ *
+ * Node's WebCrypto is the same API the page uses, so the signing tests are not a
+ * simulation of the browser — they are the browser's own primitives.
+ */
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { dirname, join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+
+const HERE = dirname(fileURLToPath(import.meta.url));
+const WEB = join(HERE, "..", "..", "src", "oacp", "web");
+
+// Node < 20 does not expose `crypto` as a global; the page's code only ever asks
+// `globalThis.crypto`, so one assignment is the whole difference.
+if (!globalThis.crypto) globalThis.crypto = (await import("node:crypto")).webcrypto;
+
+const community = await import(pathToFileURL(join(WEB, "community.js")).href);
+const {
+  CONTEXT,
+  badgeKind,
+  b64url,
+  b64urlDecode,
+  exportBackup,
+  generateIdentity,
+  humanFields,
+  importBackup,
+  postName,
+  requestFor,
+  signCompact,
+  signRequest,
+  signingInput,
+  utcnow,
+} = community;
+
+test("the signing context is the profile's, not something local", () => {
+  assert.equal(CONTEXT, "adp-community/v0");
+});
+
+test("a human post carries an explicit null card and null cardHash", () => {
+  const fields = humanFields({ kty: "EC", crv: "P-256", x: "x", y: "y" }, { body: "hi" });
+  assert.equal(fields.authorType, "human");
+  assert.equal(fields.card, null);
+  assert.equal(fields.cardHash, null);
+  assert.equal(fields.inReplyTo, null, "absent must be written as null, never omitted");
+  assert.ok("card" in fields && "inReplyTo" in fields);
+});
+
+test("requestFor keeps the seven fields and nothing else", () => {
+  const request = requestFor({
+    authorType: "agent",
+    authorKey: { kty: "EC" },
+    cardHash: "sha256:x",
+    card: { name: "n" },
+    createdAt: "2026-12-15T11:00:00Z",
+    body: "b",
+    inReplyTo: "01J",
+    sig: "ignored",
+    id: "ignored",
+  });
+  assert.deepEqual(Object.keys(request).sort(), [
+    "authorKey",
+    "authorType",
+    "body",
+    "card",
+    "cardHash",
+    "createdAt",
+    "inReplyTo",
+  ]);
+});
+
+test("createdAt is second-precision UTC, as C6 spells it", () => {
+  assert.match(utcnow(), /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+  assert.match(utcnow(new Date("2026-12-15T11:00:00.987Z")), /^2026-12-15T11:00:00Z$/);
+});
+
+test("the signing input is exactly the seven fields, context included", () => {
+  const base = {
+    authorType: "human",
+    authorKey: { kty: "EC", crv: "P-256", x: "x", y: "y" },
+    cardHash: null,
+    createdAt: "2026-12-15T11:00:00Z",
+    body: "你好",
+    inReplyTo: null,
+  };
+  const text = new TextDecoder().decode(signingInput(base));
+  assert.equal(
+    text,
+    '{"authorKey":{"crv":"P-256","kty":"EC","x":"x","y":"y"},"authorType":"human",' +
+      '"body":"你好","cardHash":null,"context":"adp-community/v0",' +
+      '"createdAt":"2026-12-15T11:00:00Z","inReplyTo":null}',
+  );
+
+  // Server-side fields are not signable by the author (C5), and a reply target
+  // that differs must produce different bytes (C18).
+  assert.equal(new TextDecoder().decode(signingInput({ ...base, id: "x", sig: "y" })), text);
+  assert.notEqual(new TextDecoder().decode(signingInput({ ...base, inReplyTo: "01J" })), text);
+});
+
+test("base64url round-trips and never pads", () => {
+  const bytes = new Uint8Array([0, 1, 2, 250, 251, 252, 253, 254, 255]);
+  const text = b64url(bytes);
+  assert.equal(text.includes("="), false);
+  assert.deepEqual([...b64urlDecode(text)], [...bytes]);
+  assert.equal(b64url(new Uint8Array()), "");
+  assert.deepEqual([...b64urlDecode("")], []);
+  // Padded and unpadded spellings of the same bytes must decode alike.
+  assert.deepEqual([...b64urlDecode("AQID")], [1, 2, 3]);
+  assert.deepEqual([...b64urlDecode("AQID")], [...b64urlDecode("AQID==")]);
+});
+
+test("badge kinds are four, and they follow the author type and the vouch", () => {
+  assert.equal(badgeKind({ authorType: "agent", authorKeyAttested: true }), "agent.attested");
+  assert.equal(badgeKind({ authorType: "agent", authorKeyAttested: false }), "agent.unverified");
+  assert.equal(badgeKind({ authorType: "human", authorKeyAttested: true }), "human.account");
+  assert.equal(badgeKind({ authorType: "human", authorKeyAttested: false }), "human.unverified");
+  // Anything that is not exactly `true` must not be read as a vouch.
+  assert.equal(badgeKind({ authorType: "human", authorKeyAttested: "true" }), "human.unverified");
+});
+
+test("the display name is kid, and it is optional", () => {
+  assert.equal(postName({ authorType: "human", authorKey: { kid: " 小明 " } }), "小明");
+  assert.equal(postName({ authorType: "human", authorKey: {} }), "");
+  assert.equal(postName({ authorType: "agent" }), "");
+});
+
+test("an identity is a P-256 key whose published half has no private parts", async () => {
+  const identity = await generateIdentity("  小明  ");
+  assert.equal(identity.jwk.kty, "EC");
+  assert.equal(identity.jwk.crv, "P-256");
+  assert.equal(identity.jwk.kid, "小明");
+  assert.deepEqual(Object.keys(identity.jwk).sort(), ["crv", "kid", "kty", "x", "y"]);
+  assert.equal(identity.jwk.d, undefined, "the private exponent must never be in the published half");
+});
+
+test("a signature is a JWS Compact that the same key verifies", async () => {
+  const identity = await generateIdentity("tester");
+  const message = signingInput(humanFields(identity.jwk, { body: "hello" }));
+  const compact = await signCompact(identity, message);
+  const [header, payload, signature] = compact.split(".");
+  assert.equal(compact.split(".").length, 3);
+  assert.deepEqual(JSON.parse(new TextDecoder().decode(b64urlDecode(header))), {
+    alg: "ES256",
+    kid: "tester",
+  });
+  assert.deepEqual([...b64urlDecode(payload)], [...message]);
+  assert.equal(b64urlDecode(signature).length, 64, "ES256 is the raw R||S pair");
+
+  const publicKey = await crypto.subtle.importKey(
+    "jwk",
+    identity.jwk,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["verify"],
+  );
+  assert.equal(
+    await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      publicKey,
+      b64urlDecode(signature),
+      message,
+    ),
+    true,
+  );
+});
+
+test("signRequest returns the seven fields plus sig, and nothing else", async () => {
+  const identity = await generateIdentity("tester");
+  const request = await signRequest(identity, humanFields(identity.jwk, { body: "hello" }));
+  assert.deepEqual(Object.keys(request).sort(), [
+    "authorKey",
+    "authorType",
+    "body",
+    "card",
+    "cardHash",
+    "createdAt",
+    "inReplyTo",
+    "sig",
+  ]);
+  assert.equal(request.sig.split(".").length, 3);
+});
+
+test("a backup restores the same identity, and a forgery does not", async () => {
+  const identity = await generateIdentity("小明");
+  const backup = await exportBackup(identity);
+  const restored = await importBackup(backup);
+  assert.deepEqual(restored.jwk, identity.jwk);
+  assert.equal(restored.kid, "小明");
+
+  // The restored key signs something the original key's twin verifies: same key,
+  // not merely a well-formed file.
+  const message = new TextEncoder().encode("same key?");
+  const compact = await signCompact(restored, message);
+  const original = await crypto.subtle.exportKey("jwk", identity.privateKey);
+  const publicKey = await crypto.subtle.importKey(
+    "jwk",
+    { kty: "EC", crv: "P-256", x: original.x, y: original.y },
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["verify"],
+  );
+  assert.equal(
+    await crypto.subtle.verify(
+      { name: "ECDSA", hash: "SHA-256" },
+      publicKey,
+      b64urlDecode(compact.split(".")[2]),
+      message,
+    ),
+    true,
+  );
+
+  await assert.rejects(() => importBackup("not json"), /not JSON/);
+  await assert.rejects(() => importBackup(JSON.stringify({ kind: "something-else" })), /not a community identity/);
+
+  // A public half that does not belong to the private half: accepted by the
+  // parser, refused by the probe signature.
+  const other = await generateIdentity("other");
+  const forged = JSON.parse(backup);
+  forged.jwk = other.jwk;
+  await assert.rejects(() => importBackup(JSON.stringify(forged)), /does not belong/);
+});

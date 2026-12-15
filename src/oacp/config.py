@@ -130,6 +130,35 @@ class Settings:
     #: Free-text label the drawer shows for the model behind that server.
     agent_model_hint: str = ""
 
+    # ADP Community profile (``docs/community.md``). On by default: the profile's
+    # admission switch is an HTTP status code (C2 — "existing is declaring"), so a
+    # deployment either offers a forum or says 404, and an operator who wants the
+    # second says so once with ``OACP_COMMUNITY_ENABLED=0``.
+    community_enabled: bool = True
+    #: Largest ``body`` a post may carry. Counted in UTF-8 bytes of that field,
+    #: not of the request: the card inlined by an agent post is not "the post".
+    community_max_body_bytes: int = 16384
+    community_max_page_size: int = 50
+    #: Nested reply levels, ``depth`` starting at 0. 8 is the profile's
+    #: RECOMMENDED deployment value, not a protocol constant.
+    community_max_reply_depth: int = 8
+    # Two dimensions, both required to exist by C30: one key that many people
+    # share still must not exceed the first, and one address must not exceed the
+    # second. The key budget is spent only after a signature verifies, because a
+    # public key would otherwise let anybody exhaust a stranger's quota.
+    community_posts_per_hour_per_key: int = 12
+    community_posts_per_hour_per_ip: int = 60
+    #: Seconds to keep a post; ``0`` declares ``retentionSeconds: null`` (keep
+    #: forever). Pruning never cascades — a reply outlives the post it answers.
+    community_retention_seconds: int = 0
+    #: Whether the panel token may take a post down. Removal is not erasure and
+    #: is never a cascade (C29); declared as ``policy.moderation.removal``.
+    community_removal: bool = True
+    #: ``policy.contact``. Falls back to ``contact`` and then to ``public_url``,
+    #: because the schema requires a non-empty string and inventing an address
+    #: would be a worse answer than pointing at the deployment itself.
+    community_contact: str = ""
+
     user_agent: str = f"open-agent-control-panel/{__version__}"
 
     def __post_init__(self) -> None:
@@ -151,6 +180,18 @@ class Settings:
         if not url.startswith(("ws://", "wss://")):
             raise ValueError("aaas_url must be an absolute ws:// or wss:// URL")
         self.aaas_url = url
+        for name in (
+            "community_max_body_bytes",
+            "community_max_page_size",
+            "community_posts_per_hour_per_key",
+            "community_posts_per_hour_per_ip",
+        ):
+            if int(getattr(self, name)) < 1:
+                raise ValueError(f"{name} must be at least 1")
+        if int(self.community_max_reply_depth) < 0:
+            raise ValueError("community_max_reply_depth must not be negative")
+        if int(self.community_retention_seconds) < 0:
+            raise ValueError("community_retention_seconds must not be negative")
 
     # ------------------------------------------------------------------ derived
 
@@ -177,6 +218,20 @@ class Settings:
         operator has already promised is reachable from the outside.
         """
         return self.public_url.rstrip("/") + "/a2a/push"
+
+    @property
+    def community_request_limit(self) -> int:
+        """Whole-request cap for a community post.
+
+        Separate from :data:`oacp.app.ADP_BODY_LIMIT` because a post may inline a
+        card, and a card is allowed to be as large as ``max_card_bytes``. The
+        `body` limit is applied field by field inside the service; this one only
+        stops an absurd request from being parsed.
+        """
+        return max(
+            64 * 1024,
+            int(self.max_card_bytes) * 2 + int(self.community_max_body_bytes) * 4 + 65536,
+        )
 
     def registry_card(self) -> dict[str, Any]:
         """The RegistryCard served from ``/.well-known/a2a-registry.json``."""
@@ -228,6 +283,12 @@ def _coerce(name: str, raw: str) -> Any:
         "max_inbound_image_bytes",
         "max_inbound_images",
         "max_push_bytes",
+        "community_max_body_bytes",
+        "community_max_page_size",
+        "community_max_reply_depth",
+        "community_posts_per_hour_per_key",
+        "community_posts_per_hour_per_ip",
+        "community_retention_seconds",
     }:
         return int(raw)
     if name == "a2a_timeout":
@@ -239,6 +300,8 @@ def _coerce(name: str, raw: str) -> Any:
         "push_enabled",
         "fetch_inbound_files",
         "agent_enabled",
+        "community_enabled",
+        "community_removal",
     }:
         return _as_bool(raw)
     return raw

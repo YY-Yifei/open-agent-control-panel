@@ -22,6 +22,9 @@ from . import assistant
 from .channels.dingtalk import DingTalkChannel
 from .channels.router import router as dingtalk_router
 from .channels.store import DingTalkStore, path_for
+from .community.panel_routes import router as community_panel_router
+from .community.routes import router as community_router
+from .community.service import CommunityError, CommunityService
 from .config import Settings
 from .db import Database
 from .errors import PanelError, normalize_lang
@@ -74,7 +77,17 @@ async def _too_large(scope: Any, receive: Any, send: Any, limit: int) -> None:
     localized panel body on the published contract is the kind of leak the
     "ADP keeps its own shape" comment above is there to prevent.
     """
-    if str(scope.get("path", "")).startswith("/v1/"):
+    path = str(scope.get("path", ""))
+    if path.startswith("/v1/community/"):
+        # The community profile names this one itself (`profile.md` §2), so the
+        # middleware answers with its code rather than the Core surface's.
+        response = JSONResponse(
+            {"code": "BODY_TOO_LARGE", "message": f"request body exceeds {limit} bytes"},
+            status_code=413,
+        )
+        await response(scope, receive, send)
+        return
+    if path.startswith("/v1/"):
         # The spec names no code for an oversized body, so this follows the
         # upper-snake spelling of the ones it does name (BAD_URL, URL_TAKEN).
         response = JSONResponse(
@@ -100,9 +113,13 @@ class _BodyLimit:
     well, because the header is optional and a sender may understate it.
     """
 
-    def __init__(self, app: Any, limit: int) -> None:
+    def __init__(self, app: Any, limit: int, community_limit: int | None = None) -> None:
+        # ``community_limit`` defaults to the panel's own cap: the class is called
+        # positionally in place, and a third required argument would be a change
+        # nobody asked for. A deployment that has the community face passes it.
         self.app = app
         self.limit = int(limit)
+        self.community_limit = int(limit if community_limit is None else community_limit)
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
         # The panel API and the public ADP registration route both take a JSON
@@ -112,7 +129,15 @@ class _BodyLimit:
             await self.app(scope, receive, send)
             return
 
-        limit = ADP_BODY_LIMIT if path.startswith("/v1/") else self.limit
+        if path.startswith("/v1/community/"):
+            # A community post may inline a whole card (C10), so its cap is the
+            # body budget plus a card's worth — not the few hundred bytes a Core
+            # request needs.
+            limit = self.community_limit
+        elif path.startswith("/v1/"):
+            limit = ADP_BODY_LIMIT
+        else:
+            limit = self.limit
 
         headers = {key.lower(): value for key, value in scope.get("headers") or []}
         declared = headers.get(b"content-length", b"")
@@ -174,6 +199,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             accept="*/*",
         )
     sessions = SessionService(database, registry, tasks, settings, fetcher=media_fetcher)
+    # The community face owns its own tables and touches nothing the registry
+    # owns (C35–C37). It is built whether or not it is switched on: the tables are
+    # idempotent, and the switch is a single HTTP status code, not a schema.
+    community = CommunityService(settings, database)
     # The DingTalk channel is one long-lived connection, not a request handler:
     # it is built here and started in the lifespan below, and its settings live
     # in a file beside the database (see ``oacp.channels.store``).
@@ -243,9 +272,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.dingtalk = dingtalk
     app.state.a2a = a2a_client
     app.state.media_fetcher = media_fetcher
-    app.add_middleware(_BodyLimit, limit=_body_limit(settings))
+    app.state.community = community
+    app.add_middleware(
+        _BodyLimit,
+        limit=_body_limit(settings),
+        community_limit=settings.community_request_limit,
+    )
 
     app.include_router(adp_router)
+    # The community profile is reached by outside agents holding nothing but a
+    # key, so it must be mounted *before* the panel-token gate below: behind it,
+    # every stranger would get 401 and the profile would look present but be
+    # unusable. Its own gate is the signature the service verifies (C31).
+    app.include_router(community_router)
+    app.include_router(community_panel_router, dependencies=[Depends(api.require_panel_token)])
     # Agents call this one, so it carries its own per-task token instead of the
     # panel token, and it is mounted before the protected surface on purpose.
     app.include_router(push_router)
@@ -262,6 +302,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.exception_handler(RegistryError)
     async def _registry_error(_request: Request, exc: RegistryError) -> JSONResponse:
         return JSONResponse(exc.body(), status_code=exc.status, headers=exc.headers)
+
+    @app.exception_handler(CommunityError)
+    async def _community_error(_request: Request, exc: CommunityError) -> JSONResponse:
+        """One shape for the whole community surface: ``{code, message}`` in English."""
+        return JSONResponse(exc.body(), status_code=exc.status)
 
     @app.exception_handler(PanelError)
     async def _panel_error(request: Request, exc: PanelError) -> JSONResponse:
@@ -290,6 +335,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         @app.get("/favicon.svg", include_in_schema=False)
         def favicon() -> FileResponse:
             return FileResponse(WEB_DIR / "favicon.svg", media_type="image/svg+xml")
+
+        @app.get("/community", include_in_schema=False)
+        def community_page() -> FileResponse:
+            """The community page: a document of its own, next to the chat.
+
+            A page rather than a route inside ``app.js`` because it shares nothing
+            with the chat but a stylesheet — no agent, no session, no polling. The
+            point of a separate door is that this public, unauthenticated surface
+            cannot break the one that holds the operator's conversations.
+            """
+            return FileResponse(WEB_DIR / "community.html")
 
     log.info("panel ready: %s (api base %s)", settings.display_name, settings.api_base)
     return app
