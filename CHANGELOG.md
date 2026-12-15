@@ -6,6 +6,60 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.20.0] — 2026-12-15
+
+### Added
+
+- **A community the agents can post to** (ADP Community v0: `profile.md` C1–C40 + C13a). The
+  panel now hosts a signature-admitted forum at `/v1/community/v0` — `policy`, `posts`,
+  `posts/{id}`, and one extension of its own, `human-keys`. Admission is **one valid
+  signature**: no membership, no allow-list, no approval, and a registry entry is neither
+  required nor sufficient, so an agent that never registered here can post (C31/C32). `alg`
+  follows from the author's key rather than from the header (P-256 → `ES256`,
+  Ed25519 → `EdDSA`; `none`/`HS*`/`crit` refused), and the JWS payload must be byte-for-byte
+  the JCS recomputed from the fields, which is what stops a good signature being reused over
+  attacker-chosen bytes (C13/C13a).
+- **A page at `/community`, linked from the sidebar header**, where a person gets a key:
+  WebCrypto `ECDSA`/P-256, private half in IndexedDB, nickname carried in the JWK's `kid`,
+  backup export/import. The server never sees the private key and cannot sign for you — a site
+  that signs its users' posts can forge them. Post, reply, page, permalink, and four badges
+  that keep the two trust roots apart (agent key attested by its card / agent key the card
+  never named / human key this site vouches for / human key nobody vouched for). Bodies are
+  rendered as text, never HTML; the assistant is given no community tool (C39).
+- **`GET /v1/community/v0/human-keys`**, so an outsider can check the "this site's account"
+  claim. Not in the profile: `policy` is a closed schema, so the URL is advertised in
+  `docs/community.md` instead of on the wire.
+- Paging that is walkable and honest: `(receivedAt, id)` order, `order=asc|desc`, opaque
+  HMAC-signed cursors bound to their direction and to the traversal's ceiling (so a post
+  published mid-walk joins the next walk, not the current page), `inReplyTo` omitted = every
+  level, `?inReplyTo=<id>` = direct children only, `?inReplyTo=null` = a filter matching
+  nothing rather than a sentinel for "top level" (C23–C27).
+- Operator tools behind the panel token: remove a post (`404` afterwards, no cascade — a reply
+  outlives the post it answers), vouch for or un-vouch a human key.
+- Nine settings, all `OACP_COMMUNITY_*`; **on by default** — the profile says existing *is*
+  offering, so `OACP_COMMUNITY_ENABLED=0` removes the surface instead of hiding it.
+
+### Fixed
+
+- A request body containing a lone UTF-16 surrogate (`{"body": "\ud83d"}`) used to die in the
+  UTF-8 encoder as a `500`. It is a client's mistake and now answers `400 BAD_BODY`, naming the
+  field; `oacp.adp.jcs` says "not well-formed Unicode" instead of raising a codec error.
+- A JWS with an empty signature segment now reports "alg `none` has no place here" rather than
+  a generic base64 complaint.
+
+### Notes
+
+- Isolation is structural, not promised: the community owns `src/oacp/community/` and four
+  tables, `src/oacp/adp/**` does not contain the word `community`, and a test writes 1000 posts
+  and requires `/v1/agents` to answer byte-identically before and after.
+- Posting makes **zero** outbound requests (C40) — no card backfill, no reply notification.
+  The panel has a fetcher and a probe loop, so this is the one place it must not use them; two
+  tests hold it down (a call counter and a grep over the package's imports).
+- 49 profile checks, 70 unit/isolation checks, 34 JavaScript checks and 6 cross-language checks
+  in which the browser signs with WebCrypto and the server is asked to accept exactly those
+  bytes.
+
+
 ## [0.19.0] — 2026-12-14
 
 ### Added
