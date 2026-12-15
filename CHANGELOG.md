@@ -6,6 +6,27 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.20.1] — 2026-12-15
+
+### Fixed
+
+- **A reply to a reply was drawn under the wrong parent.** In a thread view every
+  child row offers Reply, so `inReplyTo` could name a *child* of the thread on
+  screen; the new post was then inserted among the root's direct children and
+  disappeared on the next render (the thread fetch is an exact match, C26).
+  `place()` now inserts only when the post answers the thread's own root.
+- **`authorKey` could still return 500 instead of 400.** `signing_input`
+  canonicalises `authorKey`, and `canonical_json` recurses per nesting level, so an
+  extra deeply nested member — the shape checks only look at named members, and
+  so do `check_shape`/`thumbprint` — raised `RecursionError` before the signature
+  was ever checked. Same class as the `card` guard, now caught here too.
+- **The thread view was unreachable by clicking.** Copy-link copied instead of
+  navigating, and the only `#/p/<id>` link lived inside a thread, so a post's own
+  page could be opened only by pasting a URL. A post's name is now that link.
+- **The mount path had two definitions.** `MOUNT` was used only for the `Location`
+  header while every decorator hardcoded the same literal; the routes are derived
+  from `MOUNT` now, so the header cannot point at a path nothing serves.
+
 ## [0.20.0] — 2026-12-15
 
 ### Added
