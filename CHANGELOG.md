@@ -6,6 +6,30 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.20.2] — 2026-12-15
+
+### Fixed
+
+- **A deployment that turned the profile off still served its page.** With
+  `OACP_COMMUNITY_ENABLED=0` every community endpoint answered `404`, as C2 says
+  it should — but `GET /community` kept answering `200` and the sidebar kept its
+  link. A person met an editor, wrote a post, pressed send, and only then learned
+  the room did not exist; the text they wrote was gone. The page now follows the
+  same decision the API follows (`CommunityService.enabled`, one source), and the
+  sidebar link ships `hidden`, revealed only once the policy answers `200`
+  (`web/communitydoor.js`, `web/index.html`, `web/app.js`).
+- **The door probe could hang forever.** It had no deadline, so a socket that
+  never answered left the promise pending: the link never appeared and nothing
+  said why. It now aborts after 15s — the same discipline the community client
+  gives its own requests — and leaves a `console.warn` trace, so a broken probe
+  is diagnosable instead of being indistinguishable from "no community here".
+- **The mount point was written three times.** `routes.py`'s `MOUNT`,
+  `community.js`'s `BASE`, and a hand-built policy URL in the new probe. A change
+  to the prefix would have made the probe read its own `404` as "this deployment
+  has no community" — the door silently disappearing on every deployment that has
+  one. Both client copies now derive from `web/communitypath.js`, and a test pins
+  that constant to the server's `MOUNT`.
+
 ## [0.20.1] — 2026-12-15
 
 ### Fixed

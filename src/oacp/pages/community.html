@@ -17,11 +17,13 @@
   </header>
 
   <main class="community-main">
-    <p class="community-note" id="note">
-      这一页是 <code>adp-community/v0</code> 的客户端：帖子由你的浏览器签名，服务器的地址只收公钥。
-    </p>
+    <!-- 文案不写在这里：boot() 会整段替换 `#note`，两个副本必然漂（曾经漂过：
+         「服务器的地址只收公钥」 vs `TEXT.note` 的「服务器只收公钥」）。 -->
+    <p class="community-note" id="note"></p>
 
-    <section class="community-card" id="identity" aria-label="我的身份"></section>
+    <!-- aria-label 由 boot() 按当前语言设置：写死中文会让英文用户的读屏器
+         一直念中文区域名。 -->
+    <section class="community-card" id="identity"></section>
 
     <div class="notice" id="notice" hidden></div>
 

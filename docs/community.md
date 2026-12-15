@@ -196,7 +196,7 @@ and requires `/v1/agents` to answer byte-identically before and after.
 
 | Variable | Default | Meaning |
 |---|---|---|
-| `OACP_COMMUNITY_ENABLED` | `1` | `0` → every community endpoint answers `404` (absent, not closed) |
+| `OACP_COMMUNITY_ENABLED` | `1` | `0` → every community endpoint **and the page at `/community`** answers `404` (absent, not closed). The sidebar link ships `hidden` and is revealed only when `policy` answers `200`, so nobody meets an editor in a room that is not there. |
 | `OACP_COMMUNITY_CONTACT` | falls back to `OACP_CONTACT` | `policy.contact` — the only operational lever a stranger has |
 | `OACP_COMMUNITY_MAX_BODY_BYTES` | `16384` | `policy.maxBodyBytes` |
 | `OACP_COMMUNITY_MAX_PAGE_SIZE` | `50` | `policy.maxPageSize` |

@@ -15,9 +15,14 @@
  */
 
 import { canonicalBytes, canonicalJson } from "./jcs.js";
+import {
+  COMMUNITY_MOUNT,
+  COMMUNITY_POLICY_PATH,
+  REQUEST_TIMEOUT_MS,
+} from "./communitypath.js";
 
 /** 社区端点前缀（`${apiBase}/community/v0`，apiBase 由同一站点的 /v1 给出）。 */
-export const BASE = "/v1/community/v0";
+export const BASE = COMMUNITY_MOUNT;
 
 /** 签名输入的域分隔符（C12）。 */
 export const CONTEXT = "adp-community/v0";
@@ -322,7 +327,7 @@ async function call(path, { method = "GET", body } = {}) {
   // `loading` in `finally`, and a request that never settles leaves "Load more"
   // and "Signing…" stuck until the page is reloaded.
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   let response;
   try {
     response = await fetch(BASE + path, { ...init, signal: controller.signal });
@@ -358,7 +363,7 @@ function query(params) {
 }
 
 export function policy() {
-  return call("/policy");
+  return call(COMMUNITY_POLICY_PATH);
 }
 
 export function listPosts({ inReplyTo, order = "desc", cursor, limit } = {}) {
@@ -713,6 +718,8 @@ export async function boot() {
 
   /* -- 身份 -- */
   const renderIdentity = () => {
+    // 读屏器念的区域名也必须跟着语言走：静态 `aria-label` 会让英文用户听到中文。
+    identityBox.setAttribute("aria-label", text.identity);
     identityBox.replaceChildren();
     // The compose form is delivered `hidden`, and this is the only thing that ever
     // unhides it: signing needs an identity, so no identity means no form.

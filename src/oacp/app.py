@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator
 
 from fastapi import Depends, FastAPI, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from . import __version__, api, adp
@@ -35,6 +35,7 @@ from .tasks import TaskService
 log = logging.getLogger(__name__)
 
 WEB_DIR = Path(__file__).parent / "web"
+PAGES_DIR = Path(__file__).parent / "pages"
 
 #: Cap on a panel JSON request body. Generous for the supported shape (four 5 MB
 #: images are ~27 MB once base64-encoded) and small enough that parsing it is not
@@ -336,8 +337,32 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         def favicon() -> FileResponse:
             return FileResponse(WEB_DIR / "favicon.svg", media_type="image/svg+xml")
 
+        # The page is the door to the profile, so it follows the profile itself:
+        # where there is no community there is no page either (C2 — a deployment
+        # that answers 404 "has no community and is not lying about it"). Serving
+        # the page while the API answers 404 would be the worst of both: a person
+        # meets an editor, writes a post, and only at send time learns the room
+        # does not exist.
+        #
+        # The document lives in `pages/`, *outside* the static root, because the
+        # mount above hands out everything under `web/` — including
+        # `/static//community.html`, which `StaticFiles` normalises and serves no
+        # matter what an exact-path guard in front of it says. Keeping the file
+        # out of reach is the only spelling-proof way to withhold it; the page's
+        # own assets are absolute `/static/…` URLs, so it works from anywhere.
+        # The route is registered unconditionally so that *both* answers can carry
+        # `no-store`. This URL's meaning flips with the flag, so a 404 cached while
+        # the profile was off would keep the page shut after it was switched on —
+        # exactly as a 200 cached before it was turned off would keep a dead page
+        # alive. FastAPI's default 404 carries no cache headers, so "register the
+        # route only when enabled" would leave that whole direction unmitigated.
+        _no_store = {"cache-control": "no-store"}
+
         @app.get("/community", include_in_schema=False)
-        def community_page() -> FileResponse:
+        # `Response` 而不是两个具体类的联合：FastAPI 会把返回注解当
+        # response_model 解析，而 `JSONResponse | FileResponse` 不是合法
+        # Pydantic 字段 —— 构造 app 时就抛 FastAPIError。
+        def community_page() -> Response:
             """The community page: a document of its own, next to the chat.
 
             A page rather than a route inside ``app.js`` because it shares nothing
@@ -345,7 +370,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             point of a separate door is that this public, unauthenticated surface
             cannot break the one that holds the operator's conversations.
             """
-            return FileResponse(WEB_DIR / "community.html")
+            if not community.enabled:
+                return JSONResponse({"detail": "Not Found"}, status_code=404, headers=_no_store)
+            return FileResponse(PAGES_DIR / "community.html", headers=_no_store)
 
     log.info("panel ready: %s (api base %s)", settings.display_name, settings.api_base)
     return app

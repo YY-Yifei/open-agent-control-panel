@@ -53,6 +53,7 @@ import {
   playSound,
   primeSound,
 } from "./notify.js";
+import { DOOR_TRACE, communityDoorOpens, revealDoor } from "./communitydoor.js";
 
 const API = "/api/panel";
 const TOKEN_KEY = "oacp.token";
@@ -3432,6 +3433,15 @@ async function boot() {
   document.addEventListener("pointerdown", prime, { once: true });
   document.addEventListener("keydown", prime, { once: true });
   bindDom();
+  // 社区的链接是一扇门：只有 policy 回答 200 才打开（C2「存在即声明」）。
+  // 关掉社区的部署里，一条通向 404 的链接比没有链接更糟 —— 人把正文写完，
+  // 按下发送那一刻才被拒，写下的东西就白写了。所以它在 HTML 里默认 hidden，
+  // 问过再开；问不出来（网络错、5xx）也当「没有」，宁可不给门。
+  void communityDoorOpens(fetch)
+    .then((open) => revealDoor(document, open))
+    // 探针自己已经吞掉并 warn 过错误；这里兜的是「它之外」的意外 ——
+    // 这条链接唯一的失效方式就是「永不出现」，不许再静默一次。
+    .catch((error) => console.warn(DOOR_TRACE, error));
   await loadSummary();
   await loadAgents().catch((error) => toast(error.message, "error"));
   await route();
