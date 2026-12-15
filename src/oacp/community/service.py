@@ -150,7 +150,11 @@ class CommunityService:
 
         try:
             payload = request.signing_input
-        except (TypeError, ValueError) as exc:
+        except (TypeError, ValueError, RecursionError) as exc:
+            # ``canonical_json`` walks a generator per nesting level, so an
+            # ``authorKey`` carrying an extra deeply nested member (the shape checks
+            # above only look at named members) can exhaust the stack here — a 500
+            # before the signature is even looked at.
             raise CommunityError(
                 400, "BAD_BODY", f"'authorKey' holds a value JCS cannot canonicalize: {exc}"
             ) from exc

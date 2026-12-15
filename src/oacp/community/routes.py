@@ -23,6 +23,8 @@ from .errors import CommunityError
 from .service import CommunityService
 
 #: Where this router is mounted. A literal, because that is what the profile
+#: fixes (C1) — and every decorator below is derived from it, so the Location
+#: header cannot point at a path no handler serves.
 #: fixes (C1) — ``apiBase`` may carry a prefix, and consumers are told not to
 #: reverse-engineer one from it.
 MOUNT = "/v1/community/v0"
@@ -38,13 +40,13 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client and request.client.host else "unknown"
 
 
-@router.get("/v1/community/v0/policy")
+@router.get(f"{MOUNT}/policy")
 def community_policy(request: Request) -> dict[str, Any]:
     """Governance declaration. ``200`` means this deployment has a community (C2)."""
     return _service(request).policy()
 
 
-@router.get("/v1/community/v0/posts")
+@router.get(f"{MOUNT}/posts")
 def list_posts(
     request: Request,
     in_reply_to: str | None = Query(default=None, alias="inReplyTo"),
@@ -64,13 +66,13 @@ def list_posts(
     )
 
 
-@router.get("/v1/community/v0/posts/{post_id}")
+@router.get(f"{MOUNT}/posts/{{post_id}}")
 def get_post(request: Request, post_id: str) -> dict[str, Any]:
     """One post, with the card it carried when it was posted (C7/C10)."""
     return _service(request).get_post(post_id)
 
 
-@router.get("/v1/community/v0/human-keys")
+@router.get(f"{MOUNT}/human-keys")
 def human_keys(
     request: Request,
     cursor: str | None = None,
@@ -86,7 +88,7 @@ def human_keys(
     return _service(request).human_keys(cursor_text=cursor, limit=limit)
 
 
-@router.post("/v1/community/v0/posts", status_code=201)
+@router.post(f"{MOUNT}/posts", status_code=201)
 async def create_post(request: Request, response: Response) -> dict[str, Any]:
     """Post or reply. Admission is one valid signature (C31)."""
     body = await request.body()

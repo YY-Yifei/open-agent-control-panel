@@ -537,7 +537,12 @@ function renderPost(post, text, options) {
   head.append(badge);
 
   const name = postName(post);
-  head.append(node("span", "post-name", name || "—"));
+  // The name is the way into a thread: the copy-link below deliberately copies
+  // instead of navigating, so without this the single-post view is reachable only
+  // by pasting a URL.
+  const nameLink = node("a", "post-name", name || "—");
+  nameLink.href = `#/p/${encodeURIComponent(post.id)}`;
+  head.append(nameLink);
   head.append(node("span", "post-type", post.authorType));
   // `depth` is 0-based — root 0, a direct reply 1 — and it is counted in the same unit
   // `maxReplyDepth` is declared in. Adding one here made a direct reply read "level 2".
@@ -648,6 +653,9 @@ export async function boot() {
     //: Bumped by every view change. An await that lands after a newer view was
     //: asked for must not append into it — post A's thread under post B's title.
     nav: 0,
+    //: The root of the thread on screen, so a reply can tell whether it belongs to
+    //: this view at all.
+    threadRoot: null,
   };
   //: How many pages of replies one post view expands before it says there are more.
   const REPLY_PAGES = 10;
@@ -844,12 +852,18 @@ export async function boot() {
 
   const place = (post) => {
     // A "nothing here yet" / "no replies yet" line describes an *empty* view; the post
-    // that just arrived made it false, so it leaves with it.
-    for (const stale of feed.querySelectorAll(".placeholder")) stale.remove();
     // Where a fresh post belongs depends on the view it was written in: the top of a
     // descending feed, the bottom of an ascending one, and *below* the thread in the
     // single-post view — prepending there put the reply above the post it answers.
     const inThread = /^#\/p\//.test(location.hash || "");
+    // A reply is not always a child of the thread on screen: replying to a *child* of
+    // this thread yields a depth-2 post that belongs under that child. Drawing it among
+    // the root's direct children put it under the wrong parent, and the next render
+    // dropped it (the thread fetch is an exact match, C26).
+    if (inThread && post.inReplyTo !== state.threadRoot) return;
+    // A "nothing here yet" / "no replies yet" line describes an *empty* view; the post
+    // that just arrived made it false, so it leaves with it.
+    for (const stale of feed.querySelectorAll(".placeholder")) stale.remove();
     const item = renderPost(post, text, { reply: startReply, toast });
     if (inThread && moreRepliesNode && moreRepliesNode.parentNode === feed) {
       feed.insertBefore(item, moreRepliesNode);
@@ -936,6 +950,7 @@ export async function boot() {
     clearNotice();
     if (reset) {
       state.cursor = null;
+      state.threadRoot = null;
       feed.replaceChildren();
     }
     try {
@@ -986,6 +1001,7 @@ export async function boot() {
   /* -- 路由：列表 / 单帖 -- */
   const openSingle = async (id) => {
     const seq = (state.nav += 1);
+    state.threadRoot = id;
     feed.replaceChildren();
     moreRepliesNode = null;
     more.hidden = true;
