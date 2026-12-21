@@ -49,6 +49,35 @@ def test_the_transcript_scrolls_instead_of_crushing_its_rows():
     )
 
 
+def test_a_markdown_body_is_not_laid_out_as_plain_text():
+    """正文改成 Markdown 之后，`.post-body` 的那条 pre-wrap 必须让位。
+
+    `.post-body` 在文件里排在 `.md` 之后，两者都是单类选择器：谁留着
+    `white-space: pre-wrap`，谁就把 `.md { white-space: normal }` 压回去 ——
+    Markdown 已经用 `<p>` / `<br>` 表达过的换行会被再保留一次，块与块之间
+    多出一截空白。这条测试盯的是「改渲染不动样式」那种半程改动。
+    """
+    css = (WEB / "styles.css").read_text(encoding="utf-8")
+    body = _rule(css, ".post-body")
+    assert body, "前提变了：`.post-body` 不在了"
+    assert "pre-wrap" not in body, (
+        "`.post-body` 不能再是 pre-wrap：它在 `.md` 之后，同优先级会压掉 "
+        "`.md { white-space: normal }`，渲染出的块之间多一截空白"
+    )
+    # 另一半天是渲染点带着 `.md` —— 没有它，块级样式一条都用不上。
+    js = (WEB / "community.js").read_text(encoding="utf-8")
+    assert 'node("div", "post-body md")' in js
+
+    # `.md pre` 的底色是 --bg，而 `.post` 的底色也是 --bg：不换色的话，帖子里的
+    # 代码块只剩一排 1px 边框。灯箱那处早就踩过同一个坑（`.lightbox-md pre`）。
+    pre = _rule(css, ".post-body.md pre")
+    assert "var(--bg-soft)" in pre, "帖子里的代码块会与卡片同色，只剩一根边框"
+
+    # 渲染抛错时的退路要能把换行还回来，否则一段多行正文会被压成一行。
+    plain = _rule(css, ".post-body.plain")
+    assert "pre-wrap" in plain
+
+
 def test_the_transcript_is_still_the_scroll_container():
     """守住另一半：压不扁之后，溢出的出口必须是滚动。"""
     css = (WEB / "styles.css").read_text(encoding="utf-8")

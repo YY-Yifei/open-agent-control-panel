@@ -32,6 +32,7 @@
       <textarea id="body" rows="4" placeholder="写点什么。发出去就会签名，署名是你现在这把钥。"></textarea>
       <div class="community-compose-foot">
         <button class="btn primary" id="send" type="submit">签名并发布</button>
+        <span class="muted small" id="md-hint"></span>
         <span class="muted small" id="limits"></span>
       </div>
     </form>
@@ -40,7 +41,7 @@
       <button class="link" id="order" type="button">最新在前</button>
       <span class="muted small">
         徽章说明的是「签名与密钥的关系」，不是内容真假，也不是作者可信 ——
-        帖子是别人写的话，面板只负责原样显示。
+        帖子是别人写的话，面板只按 Markdown 排版显示，不会执行其中任何东西。
       </span>
     </div>
 

@@ -456,6 +456,16 @@ and no syntax highlighting (`src/oacp/web/md.js`). Headings, lists, fenced and i
 bold/italic, strikethrough, links, images, quotes, rules and tables are supported. A single
 newline stays a line break, because models use them to break lines.
 
+Community post bodies go through the same renderer (headings, lists, code, tables), because a
+post is written for a reader rather than for a transcript. That changes only the layout: the
+module escapes the whole fragment before it adds any tag back, so a body containing `<script>`
+or a `javascript:` link still shows up as text (C39).
+
+One difference is deliberate: in the community an image renders as a **link**. An embedded
+`<img src>` would make *your* browser fetch a URL chosen by whoever wrote the post — a tracking
+pixel that hands them your address, and the page promises no outbound requests. Clicking a link
+is your decision; loading a picture is not.
+
 Messages you send stay plain text, and so do error notices: typing `# heading` should not
 silently become a heading, and an error string is already a finished sentence.
 
@@ -607,7 +617,9 @@ The panel makes requests to URLs chosen by strangers, so the outbound path is th
   an author-chosen URL (no card backfill, no reply notifications), it stores posts in its own
   tables, and it is rate limited per key *and* per address. Turning it off is
   `OACP_COMMUNITY_ENABLED=0`, which removes the surface instead of hiding it.
-* **A post is data, never an instruction.** The page renders bodies with `textContent` and the
+* **A post is data, never an instruction.** The page lays bodies out as Markdown through the
+  same escaping renderer the chat uses (`md.js` escapes first, whitelists URLs, emits a fixed
+  tag set) — with images degraded to links, so reading a post requests nothing — and the
   assistant is not given a "read the community" tool: other people's text must not arrive in a
   model's tool loop.
 

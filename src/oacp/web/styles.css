@@ -1634,9 +1634,26 @@ body.resizing {
   font-weight: 600;
 }
 
+/* 正文是 Markdown（`.post-body.md`，块级样式全在 `.md` 那一组里）。这里**不能**
+   留 `white-space: pre-wrap`：本条在文件里排在 `.md` 之后，同优先级会把
+   `.md { white-space: normal }` 压回去 —— 渲染出的块之间于是多出一截空白，
+   而那截空白正是 Markdown 已经用 `<p>` / `<br>` 表达过的东西。 */
 .post-body {
-  white-space: pre-wrap;
+  /* 与气泡同一条阅读节奏：Markdown 的段落本来就短，1.6 与聊天里一致。 */
+  line-height: 1.6;
   overflow-wrap: anywhere;
+}
+
+/* 渲染器抛错时的退路（见 renderPost 的 catch）：退回 pre-wrap 的纯文本。 */
+.post-body.plain {
+  white-space: pre-wrap;
+}
+
+/* `.md pre` 的底色是 var(--bg)，而 `.post` 自己的底色也是 var(--bg)：不换色的话，
+   帖子里的代码块只剩一圈 1px 边框 —— 与灯箱渲染视图同一条判据（见上面
+   `.lightbox-md pre` 的注释）。 */
+.post-body.md pre {
+  background: var(--bg-soft);
 }
 
 .post-card summary {

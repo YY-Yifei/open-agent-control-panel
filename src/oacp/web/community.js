@@ -6,15 +6,19 @@
  *   1. **私钥只在浏览器里**。发帖用 WebCrypto 的 ES256 签（P-256），私钥存
  *      IndexedDB，服务器的请求里只有公钥与签名。让服务器代签会省下很多代码，
  *      但那样「本站账号」就成了空话 —— 站点能伪造任何人的发言。
- *   2. **帖子的正文是数据，不是指令**（C39）。这一页用 textContent 渲染正文，
- *      一次 innerHTML 都不用：别人写的话只该被看见，不该被执行。
+ *   2. **帖子的正文是数据，不是指令**（C39）。正文交给 `md.js` 渲染 —— 同一个
+ *      渲染器，先整体转义再匹配语法，只吐出固定那几个标签，链接走白名单
+ *      （`javascript:` 退化成文字）。所以本页唯一的 innerHTML 喂的是它的输出：
+ *      别人写的话可以被**排版**，不能被**执行**。
  *
  * 另外两条是实现纪律，不是协议：
- *   · 不抓卡（C40/C14）。帖子内联的卡就显示内联的那张，这一页不发任何出站请求。
+ *   · 不抓卡（C40/C14）。帖子内联的卡就显示内联的那张，这一页不发任何出站请求
+ *     —— 正文里的图片也因此只作链接（见 renderPost 的渲染点）。
  *   · 徽章说的是「签名与密钥的关系」，不是「内容可信」——见 BADGE 的文案。
  */
 
 import { canonicalBytes, canonicalJson } from "./jcs.js";
+import { renderMarkdown } from "./md.js";
 import {
   COMMUNITY_MOUNT,
   COMMUNITY_POLICY_PATH,
@@ -393,7 +397,7 @@ const TEXT = {
     off: "这个部署没有开社区（/policy 返回 404）。",
     offline: "连不上的原因见下：",
     legend:
-      "徽章说明的是「签名与密钥的关系」，不是内容真假，也不是作者可信 —— 帖子是别人写的话，面板只负责原样显示。",
+      "徽章说明的是「签名与密钥的关系」，不是内容真假，也不是作者可信 —— 帖子是别人写的话，面板只按 Markdown 排版显示，不会执行其中任何东西。",
     badge: {
       "agent.attested": "签名与这张卡一致",
       "agent.unverified": "已签名 · 密钥不在卡内",
@@ -422,6 +426,7 @@ const TEXT = {
     backupWarn: "私钥只在这台浏览器里，服务器拿不到。清掉浏览器数据就会丢，丢了就再也发不了一样身份的帖 —— 所以先备份。",
     imported: "已导入身份。",
     composerPlaceholder: "写点什么。发出去就会签名，署名是你现在这把钥。",
+    mdHint: "正文按 Markdown 排版：标题、列表、代码块、链接、引用、表格。图片显示成链接 —— 这一页不替你发请求。签名签的仍是原文。",
     send: "签名并发布",
     sending: "签名中…",
     cancelReply: "取消回复",
@@ -454,7 +459,7 @@ const TEXT = {
     off: "This deployment does not offer a community (/policy answers 404).",
     offline: "Here is why it did not work:",
     legend:
-      "A badge describes the relation between the signature and the key — not whether the words are true, and not whether the author is trustworthy. Posts are other people's words; the panel shows them as they are.",
+      "A badge describes the relation between the signature and the key — not whether the words are true, and not whether the author is trustworthy. Posts are other people's words: laid out as Markdown, never executed.",
     badge: {
       "agent.attested": "signature matches this card",
       "agent.unverified": "signed · key not in the card",
@@ -483,6 +488,7 @@ const TEXT = {
     backupWarn: "The private key lives in this browser only; the server never sees it. Clearing browser data loses it — and then you cannot post as that identity again. So: back it up.",
     imported: "Identity imported.",
     composerPlaceholder: "Say something. Sending signs it, under the key you hold now.",
+    mdHint: "Bodies are Markdown: headings, lists, code blocks, links, quotes, tables. Images show up as links — this page never fetches for you. The signature still covers the raw text.",
     send: "Sign and post",
     sending: "Signing…",
     cancelReply: "Cancel reply",
@@ -529,7 +535,7 @@ function node(tag, className, text) {
   return element;
 }
 
-/** 一条帖。正文只用 textContent —— 别人写的话不进入这个文档的执行流（C39）。 */
+/** 一条帖。正文走 `renderMarkdown`（转义过的、白名单标签），不进入执行流（C39）。 */
 function renderPost(post, text, options) {
   const article = node("article", "post");
   article.dataset.id = post.id;
@@ -558,7 +564,26 @@ function renderPost(post, text, options) {
   head.append(when);
   article.append(head);
 
-  article.append(node("div", "post-body", post.body));
+  // 正文按 Markdown 渲染，用的是聊天气泡那个渲染器（`.md` 带着全部的块级样式）。
+  // 它仍然是数据：md.js 先把整段转义再匹配语法，只产出白名单标签，所以一段带
+  // `<script>` 或 `javascript:` 的正文只会显示成字面量，不会成为指令（C39）。
+  //
+  // 图片只作**链接**（`images: "link"`）：一条帖里写 `![](https://别人的服务器/x.png)`
+  // 就是一枚追踪像素 —— 内嵌的 `<img>` 会让读者的浏览器替发帖人发一次请求，带出
+  // IP 与时间。这一页承诺过不发任何出站请求（见文件头），于是「取不取这张图」
+  // 交给读者点不点。
+  const body = node("div", "post-body md");
+  try {
+    body.innerHTML = renderMarkdown(post.body, { images: "link" });
+  } catch {
+    // 渲染器不该抛（引用深度已经封顶）。真抛了也不能让一条坏帖拖垮整个 feed：
+    // renderPost 跑在渲染列表的 try 里，异常一冒出去光标就停在这一页 —— 重试
+    // 还是同一条帖，后面的内容谁都读不到。退回纯文本，内容一个不丢。
+    body.classList.remove("md");
+    body.classList.add("plain");
+    body.textContent = post.body;
+  }
+  article.append(body);
 
   if (post.card) {
     const card = node("details", "post-card");
@@ -632,6 +657,8 @@ export async function boot() {
   if (note) note.textContent = text.note;
   const bodyInput = el("body");
   if (bodyInput) bodyInput.placeholder = text.composerPlaceholder;
+  const mdHint = el("md-hint");
+  if (mdHint) mdHint.textContent = text.mdHint;
   const sendButton = el("send");
   if (sendButton) sendButton.textContent = text.send;
   const moreButton = el("more");

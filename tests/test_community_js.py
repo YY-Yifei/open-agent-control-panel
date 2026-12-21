@@ -150,16 +150,41 @@ def test_the_community_page_is_served_and_linked_from_the_panel(panel):
     assert 'href="/community"' in panel.get("/").text
 
 
-def test_the_page_renders_posts_as_text_only(panel):
-    """C39, mechanically: no HTML sink in the file that renders other people's words.
+def test_the_page_renders_posts_as_markdown_and_never_as_markup(panel):
+    """C39 的两半：正文可以被**排版**，但不能被**执行**。
 
-    `textContent` is the whole rule, and it is a rule that survives refactoring
-    only if something checks it — an `innerHTML` added next year would make every
-    post a script tag away from executing.
+    这条测试原先钉的是「community.js 里一次 innerHTML 都没有」—— 那时正文由
+    `textContent` 显示，`**粗体**` 与代码块都只是字面量。正文改成 Markdown 渲染
+    之后，那条断言拦的不再是「危险」而是「排版」，于是判据收紧成两句话：
+
+      * 渲染器只有一份 —— 社区页 import 的是 `md.js`，不是第二份 Markdown 实现；
+      * 文件里每一个 HTML sink 的右值都必须是 `renderMarkdown(...)` 的输出。sink
+        存在是允许的，把别人写的话**原样**灌进去才是那条红线。
+
+    为什么这仍然满足 C39：`md.js` 先把整段转义、再在转义后的文本上匹配语法，
+    只产出白名单标签，链接与图片地址过 `safeUrl`（`javascript:` 退化成文字）。
+    渲染的是**排版**，不是正文里的任何标记。
     """
     source = (ROOT / "src" / "oacp" / "web" / "community.js").read_text(encoding="utf-8")
-    for sink in (".innerHTML", "insertAdjacentHTML", ".outerHTML", "document.write"):
-        assert sink not in source, f"community.js renders posts through {sink}"
+    assert 'import { renderMarkdown } from "./md.js";' in source, (
+        "社区页必须复用 md.js —— 第二份 Markdown 实现就是第二个口子"
+    )
+    for sink in ("insertAdjacentHTML", ".outerHTML", "document.write"):
+        assert sink not in source, f"community.js 用 {sink} 写别人写的话"
+
+    assignments = re.findall(r"\.innerHTML\s*=\s*([^;]+);", source)
+    assert assignments, "正文的渲染点不见了：真去渲染了吗？"
+    for rhs in assignments:
+        assert "renderMarkdown(" in rhs, f"innerHTML 的右值不是渲染器的输出：{rhs.strip()}"
+    # 判据落在**正文**上：渲染的是 post.body，而不是某个面板自己拼的串。
+    # 而且必须是 `images: "link"` 那一档：内嵌 `<img>` 是**读者的浏览器**去
+    # 作者指定的主机发请求 —— 一条帖就能把每个读者的 IP 与时间交给出题人，
+    # 而这一页承诺过不发任何出站请求。
+    assert 'renderMarkdown(post.body, { images: "link" })' in source
+    # 渲染器真抛了也不能塌一整页：渲染点自己兜底，退回纯文本。
+    assert "body.textContent = post.body" in source, "渲染抛错时没有纯文本退路"
+    # 卡片、昵称、时间这些仍然只经 textContent：它们本来就是文本，没有 Markdown 语义。
+    assert "canonicalJson(post.card)" in source
 
 
 # ------------------------------------------------- 关掉时的演出面（0.20.2）

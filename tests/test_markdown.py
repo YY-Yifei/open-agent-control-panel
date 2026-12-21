@@ -52,6 +52,31 @@ def one(source: str) -> str:
     return render(source)[0]
 
 
+SCRIPT_OPTIONS = f"""
+const {{ renderMarkdown }} = await import({json.dumps(MD.as_uri())});
+const chunks = [];
+for await (const chunk of process.stdin) chunks.push(chunk);
+const cases = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+process.stdout.write(
+  JSON.stringify(cases.map(([source, options]) => renderMarkdown(source, options))),
+);
+"""
+
+
+def render_with(cases: list[tuple[str, dict]]) -> list[str]:
+    """按 (正文, 选项) 渲染，用来钉住 `images` 的那一档。"""
+    proc = subprocess.run(
+        [NODE, "--input-type=module", "-e", SCRIPT_OPTIONS],
+        input=json.dumps(cases),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=120,
+    )
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
 # --------------------------------------------------------------- 基本语法
 
 
@@ -139,6 +164,70 @@ def test_images_are_lazy_and_leak_no_referrer() -> None:
         '<p><img src="https://example.com/i.png" alt="alt" loading="lazy" '
         'referrerpolicy="no-referrer"></p>'
     )
+
+
+def test_text_is_escaped_once_and_only_once() -> None:
+    """转义**只做一次**：在整段的入口处，不是每个 helper 各做一次。
+
+    双转义的表现最隐蔽：`![Tom & Jerry](…)` 的 alt 显示成 `Tom &amp; Jerry`，
+    而 `?a=1&b=2` 变成一个永远取不到的实参 —— 两者都不会报错，只是悄悄不对。
+    这条盯住的正是「谁在 helper 里又转了一次」。
+    """
+    image = one("![Tom & Jerry](https://e/x.png)")
+    assert 'alt="Tom &amp; Jerry"' in image, "图片 alt 被转义了两次"
+    assert "&amp;amp;" not in image
+
+    link = one("[q](https://e.com/?a=1&b=2)")
+    assert 'href="https://e.com/?a=1&amp;b=2"' in link, "链接地址被转义了两次"
+    assert "&amp;amp;" not in link
+
+    # 换成链接形态也一样：label 来自同一段已转义文本。
+    linked_image = render_with([("![Tom & Jerry](https://e/x.png)", {"images": "link"})])[0]
+    assert ">Tom &amp; Jerry</a>" in linked_image
+    assert "&amp;amp;" not in linked_image
+
+    # 内容里的尖括号仍然只以实体出现（转义没被「修」成不转义）。
+    assert "&lt;" in one("![a<b](https://e/x.png)")
+
+
+def test_deep_quote_nesting_does_not_blow_the_stack() -> None:
+    """引用嵌套必须有上限：正文是别人写的，而栈不是无限的。
+
+    8000 个 `>` 曾经直接 `RangeError: Maximum call stack size exceeded` ——
+    这不是「排版难看一点」，是社区页整页塌：渲染点在渲染列表的 try 里，
+    异常一冒出去光标就不前进，重试还是同一条帖。
+    """
+    html = one(">" * 20000 + " x")
+    assert "x" in html, "内容不能因为太深就丢掉"
+    assert html.count("<blockquote>") <= 8, "嵌套深度没有封顶"
+    # 到顶之后剩下的 `>` 按字面量站在那里，而不是被吃掉。
+    assert "&gt;" in html
+
+
+def test_an_image_can_be_a_link_instead_of_a_tracking_pixel() -> None:
+    """`images: "link"`：把「要不要取这张图」还给读者。
+
+    内嵌的 `<img src>` 是**读者的浏览器**去作者指定的主机发请求 —— 一条帖就能
+    把每个读到它的人的 IP、UA 与时间交给出题的人。社区页承诺过零出站请求，
+    所以它要的是这个形态：地址保留、内容可见、点开才算数。
+    """
+    html = render_with([("![alt](https://example.com/i.png)", {"images": "link"})])[0]
+    assert "<img" not in html, "社区页上不许出现内嵌图"
+    assert html == (
+        '<p><a href="https://example.com/i.png" target="_blank" rel="noopener noreferrer">alt</a></p>'
+    )
+
+    # 没有替代文字时用地址当标签，内容不丢。
+    bare = render_with([("![](https://example.com/i.png)", {"images": "link"})])[0]
+    assert ">https://example.com/i.png</a>" in bare
+
+    # 危险地址照旧退化成文字：那个形态下连链接都不成立。
+    dangerous = render_with([("![x](javascript:alert(1))", {"images": "link"})])[0]
+    assert "<a " not in dangerous and "<img" not in dangerous and "x" in dangerous
+
+    # 默认仍是内嵌：聊天气泡那一份行为一个字都不变。
+    assert "<img src=" in render_with([("![alt](https://example.com/i.png)", {})])[0]
+    assert "<img src=" in one("![alt](https://example.com/i.png)")
 
 
 @pytest.mark.parametrize(

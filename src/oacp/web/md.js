@@ -43,24 +43,58 @@ function safeUrl(raw) {
   return null;
 }
 
+/* 下面三个 helper 的入参**都已经转义过了**：inline() 的第一步就是整段
+   escapeHtml，等走到这里，`alt` / `label` / 地址里的 `&` 早已是 `&amp;`。
+   所以这里一次都不许再转义 —— 再转一次的后果是 `![Tom & Jerry](…)` 显示成
+   `Tom &amp; Jerry`、`?a=1&b=2` 变成永远取不到的 `?a=1&amp;b=2`（两条都实拍
+   复现过，见 tests/test_markdown.py 的「只转义一次」那条）。 */
+
 function image(alt, src) {
   const url = safeUrl(src);
-  if (!url) return escapeHtml(alt || src);
+  if (!url) return alt || src;
   // 外链图片不当第一等公民：不懒加载会一次拉一堆，不带 referrer 政策会把
   // 面板地址告诉对方服务器。
-  return `<img src="${escapeHtml(url)}" alt="${escapeHtml(alt)}" loading="lazy" referrerpolicy="no-referrer">`;
+  return `<img src="${url}" alt="${alt}" loading="lazy" referrerpolicy="no-referrer">`;
+}
+
+/**
+ * 图片语法的「只给链接」形态。
+ *
+ * 为什么不总是这样：聊天气泡里的图是**这段对话自己**的内容，嵌进去天经地义。
+ * 但同一个语法用在别人写的话上，`![](https://某个服务器/x.png)` 就是一枚追踪
+ * 像素 —— `<img src>` 会让**读者的浏览器**替发帖人发一次请求，带出 IP、UA 与
+ * 时间。所以社区页传 `{ images: "link" }`，把「要不要取这张图」交还给读者。
+ *
+ * Args:
+ *   alt: 替代文字（**已转义**，见上面那段契约）。
+ *   src: 地址（**已转义**）。
+ *
+ * Returns:
+ *   一个链接（外链开新标签、不带 referrer）；地址不合法时退化成文字。
+ */
+function imageLink(alt, src) {
+  const url = safeUrl(src);
+  if (!url) return alt || src;
+  // 没有替代文字时拿地址当标签：内容可见，点不点仍是读者自己的事。
+  return anchor(String(alt ?? "").trim() || url, url);
 }
 
 function anchor(label, href) {
   const url = safeUrl(href);
   if (!url || !label.trim()) {
     // 危险协议 → 退化成普通文字：链接不成立，内容也不丢。
-    return label.trim() ? label : escapeHtml(href);
+    return label.trim() ? label : href;
   }
   const external = /^https?:\/\//i.test(url);
   const attrs = external ? ' target="_blank" rel="noopener noreferrer"' : "";
-  return `<a href="${escapeHtml(url)}"${attrs}>${label}</a>`;
+  return `<a href="${url}"${attrs}>${label}</a>`;
 }
+
+/* 引用最多嵌套这么深。`blocks()` 每层引用递归一次，而正文是**别人写的话**：
+   16000 个 `>` 就能把调用栈打爆（实测 `RangeError: Maximum call stack size
+   exceeded`），而社区的渲染点跑在渲染列表的 `try` 里 —— 一条坏帖会让整个 feed
+   停在原地（光标不前进，重试还是同一条）。到顶之后剩下的 `>` 按字面量显示。 */
+const MAX_QUOTE_DEPTH = 8;
 
 const isDivider = (line) => /^ {0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line);
 const isHeading = (line) => /^ {0,3}#{1,6}\s+/.test(line);
@@ -103,13 +137,19 @@ function tableAlign(cell) {
  *
  * Args:
  *   source: 原始文本；任何内容都按不可信输入处理。
+ *   options: 可选。`images: "link"` 把 `![alt](url)` 渲染成一个链接而不是内嵌
+ *      图片。社区页用它：`<img src>` 会让读者的浏览器去作者指定的主机取一次图
+ *      （等于一枚追踪像素），而那一页承诺过不发任何出站请求。
  *
  * Returns:
  *   可直接写入 innerHTML 的 HTML 字符串；空输入返回空串。
  */
-export function renderMarkdown(source) {
+export function renderMarkdown(source, options = {}) {
   const raw = String(source ?? "").replace(/\u0000/g, ""); // \u0000 是占位符专用字符
   if (!raw.trim()) return "";
+  // 默认内嵌图片（聊天气泡）；`images: "link"` 只给链接 —— 给「读者的浏览器
+  // 不该替发帖人发请求」的页面用（社区页）。
+  const embedImages = options?.images !== "link";
 
   const stash = [];
   const keep = (html) => `\u0000${stash.push(html) - 1}\u0000`;
@@ -125,7 +165,7 @@ export function renderMarkdown(source) {
 
     out = out.replace(
       /!\[([^\]]*)\]\(\s*((?:[^()\s]|\([^()\s]*\))+)\s*\)/g,
-      (_all, alt, src) => image(alt, src),
+      (_all, alt, src) => (embedImages ? image(alt, src) : imageLink(alt, src)),
     );
     out = out.replace(
       /\[([^\]]*)\]\(\s*((?:[^()\s]|\([^()\s]*\))+)\s*\)/g,
@@ -142,7 +182,7 @@ export function renderMarkdown(source) {
   }
 
   // 块级：跑在原文上（围栏代码块已经被换成占位符）。
-  function blocks(text) {
+  function blocks(text, depth = 0) {
     const lines = text.split("\n");
     const out = [];
     let i = 0;
@@ -207,7 +247,12 @@ export function renderMarkdown(source) {
           inner.push(lines[i].replace(/^ {0,3}>\s?/, ""));
           i += 1;
         }
-        out.push(`<blockquote>${blocks(inner.join("\n"))}</blockquote>`);
+        // 到顶就不再往下递归：剩下的 `>` 已经剥掉一层，按字面量显示（内容不丢）。
+        out.push(
+          depth < MAX_QUOTE_DEPTH
+            ? `<blockquote>${blocks(inner.join("\n"), depth + 1)}</blockquote>`
+            : `<p>${inner.map(inline).join("<br>")}</p>`,
+        );
         continue;
       }
 
