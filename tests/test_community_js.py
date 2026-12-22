@@ -316,5 +316,7 @@ def test_the_panel_asks_the_profile_and_writes_the_answer_through_one_function()
     所以那次写入必须是个能被假 doc 钉住的函数，而不是 boot() 里的一行。
     """
     source = (ROOT / "src" / "oacp" / "web" / "app.js").read_text(encoding="utf-8")
-    assert "revealDoor(document, open)" in source
+    # 变量名不钉死（`open` → `communityOpen` 是一次合法改名）：钉的是「那次写入
+    # 走 revealDoor(document, <探针的答案>)」，而不是某个局部变量叫什么。
+    assert re.search(r"revealDoor\(document, \w+\)", source), "那次写入必须走 revealDoor"
     assert "getElementById(\"community\")" not in source, "那次写入不该散在 app.js 里"

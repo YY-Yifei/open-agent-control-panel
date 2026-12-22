@@ -19,6 +19,8 @@
   修前每条量到 10.00px，修后 26.50px。
 """
 
+import re
+
 from pathlib import Path
 
 WEB = Path(__file__).resolve().parent.parent / "src" / "oacp" / "web"
@@ -84,3 +86,81 @@ def test_the_transcript_is_still_the_scroll_container():
     log = _rule(css, ".agent-log")
     assert "overflow-y: auto" in log
     assert "flex: 1" in log
+
+
+# ---------------------------------------------------------------- 主题（2026-12-22）
+
+def _tokens(block: str) -> dict[str, str]:
+    """一个声明块里的自定义属性，逐条取出（顺序无关，值原样）。"""
+    return {
+        name: value.strip()
+        for name, value in re.findall(r"(--[a-z-]+)\s*:\s*([^;]+);", block)
+    }
+
+
+def test_the_two_dark_palettes_must_stay_identical():
+    """深色 token 写了两份（纯 CSS 的极限，见 styles.css 的注释），所以必须逐条相等。
+
+    漂移的方向很坏：改一处、忘一处，症状是「深色系统上某个颜色悄悄不对」——
+    没有报错、没有测试变红，只有人觉得哪里怪。这条测试就是那个「变红」。
+    """
+    css = (WEB / "styles.css").read_text(encoding="utf-8")
+    explicit = _rule(css, ':root[data-theme="dark"]')
+    system = _rule(css, ':root:not([data-theme="light"])')
+    assert explicit and system, "前提变了：两条深色规则不再同时存在"
+
+    assert _tokens(explicit) == _tokens(system), (
+        "两份深色 token 漂了：`[data-theme=dark]` 与 `prefers-color-scheme` 块必须逐条相等"
+    )
+    assert "color-scheme: dark" in explicit
+    assert "color-scheme: dark" in system
+
+
+def test_the_root_declares_which_scheme_native_controls_use():
+    """没有 `color-scheme`，深色页面里的滚动条、光标、选区仍是浅色的。
+
+    输入框背景被 `--bg` 盖住了，这三样盖不住 —— 于是深色页面上出现一条亮白
+    滚动条，而没有任何 CSS 变量能修它。
+    """
+    css = (WEB / "styles.css").read_text(encoding="utf-8")
+    root = _rule(css, ":root")
+    assert "color-scheme: light" in root, "`:root` 必须声明 color-scheme: light"
+
+
+def test_the_community_page_follows_the_panel_theme_choice():
+    """社区页没有自己的主题开关，所以它必须读面板那**一个**偏好。
+
+    key 与「auto = 删掉属性」这条规则都只在 `theme.js` 里写一份：抄第二遍的
+    失效方向是「规则一改，社区页静默地留在旧行为上」—— 症状是「面板里选了
+    浅色、点进社区还是深色」，没有报错、没有测试变红。
+    """
+    app = (WEB / "app.js").read_text(encoding="utf-8")
+    community = (WEB / "community.js").read_text(encoding="utf-8")
+    theme = (WEB / "theme.js").read_text(encoding="utf-8")
+
+    assert re.search(r'THEME_KEY\s*=\s*"oacp\.theme"', theme), "theme.js 必须声明唯一的 key"
+    for name, text in (("app.js", app), ("community.js", community)):
+        assert 'from "./theme.js"' in text, f"{name} 必须从共享的 theme.js 取主题规则"
+        assert 'THEME_KEY = "oacp.theme"' not in text, f"{name} 不许再抄一份 key"
+    # 写入规则（归一化 + auto 删属性）在 app.js 的 applyTheme 里；读取 + 应用
+    # 在社区页的 boot() 里 —— 两者都来自 theme.js。
+    assert "applyThemeValue" in app
+    assert "applyStoredTheme" in community
+    # 光有函数不算：boot() 里真的调了它，第一屏才会是选过的那一套。
+    assert "applyStoredTheme();" in community, "boot() 必须真的应用存下来的主题"
+
+
+def test_the_confirm_gate_can_show_a_whole_post_body():
+    """社区发帖的确认门要把**整段**正文原样给用户看。
+
+    两件事缺一不可：`.sub` 保留换行（否则多行正文被压成一行，人确认的不是
+    他要发的东西），弹窗自己限高并滚动（否则正文比视口高时，footer 连着
+    「确认」被顶到视野外，人就被锁在一个点不到确认的弹窗里）。
+    """
+    css = (WEB / "styles.css").read_text(encoding="utf-8")
+    sub = _rule(css, ".modal .sub")
+    assert "pre-wrap" in sub, "`.modal .sub` 必须保留换行"
+    modal = _rule(css, ".modal")
+    assert "max-height" in modal and "overflow-y: auto" in modal, (
+        "弹窗必须自己限高并滚动，否则长正文会把确认按钮顶出视野"
+    )

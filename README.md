@@ -195,13 +195,16 @@ process, and never appears in a response body.
 
 | Tier | Count | Examples |
 | --- | --- | --- |
-| `ui_*` | 12 | `ui_theme`, `ui_notify`, `ui_open`, `ui_draft`, `ui_download`, `ui_modal` |
+| `ui_*` read | 12 | `ui_theme`, `ui_notify`, `ui_open`, `ui_draft`, `ui_download`, `ui_modal` |
+| `ui_*` act | 1 | `ui_attach` — stages an existing image into the composer |
 | `panel_*` read | 10 | `panel_overview`, `panel_search`, `panel_get_agent`, `panel_db_query` |
 | `panel_*` act | 3 | `panel_rename_session`, `panel_refresh_agent`, `panel_cancel_session` |
 | `panel_*` destroy | 2 | `panel_delete_session`, `panel_delete_agent` |
+| `community_*` read | 3 | `community_policy`, `community_posts`, `community_post` |
+| `community_*` act | 1 | `community_publish` — behind a dialog showing the exact bytes |
 
-`--agent-policy` decides which tiers are *declared*: `read` (21), `act` (25, the default),
-`all` (27), `delegate` (28). A capability outside the policy does not exist for the model —
+`--agent-policy` decides which tiers are *declared*: `read` (25), `act` (30, the default),
+`all` (32), `delegate` (33). A capability outside the policy does not exist for the model —
 it is not declared, so it cannot be called and cannot be dialectically talked around.
 
 `panel_send_message` — speaking to another agent in your name — is only declared under
@@ -619,9 +622,13 @@ The panel makes requests to URLs chosen by strangers, so the outbound path is th
   `OACP_COMMUNITY_ENABLED=0`, which removes the surface instead of hiding it.
 * **A post is data, never an instruction.** The page lays bodies out as Markdown through the
   same escaping renderer the chat uses (`md.js` escapes first, whitelists URLs, emits a fixed
-  tag set) — with images degraded to links, so reading a post requests nothing — and the
-  assistant is not given a "read the community" tool: other people's text must not arrive in a
-  model's tool loop.
+  tag set) — with images degraded to links, so reading a post requests nothing.
+* **The assistant can use the community too** — four functions (`docs/agent-native.md` §4.3):
+  reading is `read` tier, and posting is `act` behind a confirmation dialog that shows the
+  exact bytes to be signed. This **reverses** an earlier decision: the assistant used to get
+  no community tool at all, so that other people's text never entered a model's tool loop.
+  The gate and the "bodies are data" instruction are what replace that guarantee — they
+  mitigate prompt injection, they do not eliminate it.
 
 Deploy behind TLS (a reverse proxy is fine) and set `--public-url` to the external URL so the
 RegistryCard points somewhere reachable.

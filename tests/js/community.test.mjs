@@ -22,8 +22,10 @@ const WEB = join(HERE, "..", "..", "src", "oacp", "web");
 if (!globalThis.crypto) globalThis.crypto = (await import("node:crypto")).webcrypto;
 
 const community = await import(pathToFileURL(join(WEB, "community.js")).href);
+const theme = await import(pathToFileURL(join(WEB, "theme.js")).href);
 const {
   CONTEXT,
+  applyStoredTheme,
   badgeKind,
   b64url,
   b64urlDecode,
@@ -34,6 +36,7 @@ const {
   postName,
   requestFor,
   signCompact,
+  signHumanPost,
   signRequest,
   signingInput,
   utcnow,
@@ -224,4 +227,41 @@ test("a backup restores the same identity, and a forgery does not", async () => 
   const forged = JSON.parse(backup);
   forged.jwk = other.jwk;
   await assert.rejects(() => importBackup(JSON.stringify(forged)), /does not belong/);
+});
+
+/* ---------------------------------------------------------------- 主题 */
+
+test("the community page applies the panel's theme through the shared module", () => {
+  // 规则本身在 `tests/js/theme.test.mjs` 里逐条钉住（归一化、auto 删属性、
+  // 存储读不到 = 没选过）。这里只证明社区页用的是**同一份**，而不是自己又写了
+  // 一遍 —— 抄第二遍正是「面板浅色、社区深色」的来源。
+  // 「boot() 真的调了它」由 `tests/test_web_styles.py` 的源码断言钉住（boot 要
+  // 假 document + 假 fetch 才跑得起来，为一个调用点搭那套壳不划算）。
+  assert.equal(applyStoredTheme, theme.applyStoredTheme);
+});
+
+test("signHumanPost refuses to sign without an identity, and never makes one", async () => {
+  // 「绝不代生成一把钥」是助手那条路径唯一的硬保证：那把钥就是「本站账号」的
+  // 身份，生成它必须是人在社区页上的一次明确动作。
+  // `jwkOnly` 是这条判据真正要挡的形状：有公钥、没有私钥。只查 `jwk` 的实现
+  // 会让它一路走到 `signCompact` 才炸 —— 而那已经是人点完确认之后了。
+  const jwkOnly = { jwk: { kty: "EC", crv: "P-256", x: "x", y: "y" } };
+  for (const identity of [null, undefined, {}, jwkOnly]) {
+    await assert.rejects(
+      () => signHumanPost(identity, { body: "hi" }),
+      (error) => error.reason === "NO_COMMUNITY_IDENTITY",
+    );
+  }
+});
+
+test("signHumanPost signs the seven fields with the stored key", async () => {
+  const identity = await generateIdentity("Alice");
+  const request = await signHumanPost(identity, { body: "hello", inReplyTo: "p_1" });
+  assert.equal(request.authorType, "human");
+  assert.equal(request.body, "hello");
+  assert.equal(request.inReplyTo, "p_1");
+  assert.equal(request.card, null);
+  assert.equal(request.cardHash, null);
+  assert.equal(typeof request.sig, "string");
+  assert.equal(request.sig.split(".").length, 3, "a JWS Compact, not a bare signature");
 });

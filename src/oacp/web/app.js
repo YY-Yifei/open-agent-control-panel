@@ -54,11 +54,13 @@ import {
   primeSound,
 } from "./notify.js";
 import { DOOR_TRACE, communityDoorOpens, revealDoor } from "./communitydoor.js";
+// 主题的 key 与规则只有一份：社区页（community.js）也读它，于是「面板里选了
+// 浅色、点进社区还是深色」没有第二条路。
+import { applyStoredTheme, applyThemeValue, safeStorage, storeTheme } from "./theme.js";
 
 const API = "/api/panel";
 const TOKEN_KEY = "oacp.token";
 const LANG_KEY = "oacp.lang";
-const THEME_KEY = "oacp.theme";
 const MANAGE_KEY = "oacp.manageTokens";
 
 // 图片：真正的上限由 /summary 给出（服务端是唯一真源），这里的值是「还没拿到
@@ -588,14 +590,6 @@ function autosize(textarea) {
 }
 
 /** 隐私模式下读 localStorage 本身就会抛 —— 交给偏好控制器的是「有或没有」。 */
-function safeLocalStorage() {
-  try {
-    return window.localStorage;
-  } catch {
-    return null;
-  }
-}
-
 /* -------------------------------------------------------------- API 层 */
 
 async function api(path, options = {}) {
@@ -818,18 +812,15 @@ function applyLang() {
 /**
  * Apply a theme. `auto` removes the attribute so the stylesheet's
  * prefers-color-scheme block decides — the same block that already existed.
+ *
+ * 归一化与 DOM 写入在 `theme.js`：社区页读同一个 key、走同一条规则。
  */
-function applyTheme(theme, { persist = true } = {}) {
-  const value = theme === "light" || theme === "dark" ? theme : "auto";
-  if (value === "auto") delete document.documentElement.dataset.theme;
-  else document.documentElement.dataset.theme = value;
-  if (persist) {
-    try {
-      localStorage.setItem(THEME_KEY, value);
-    } catch {
-      /* private mode: the choice still holds for this page view */
-    }
-  }
+function applyTheme(theme) {
+  const value = applyThemeValue(document.documentElement, theme);
+  // 写回也走 theme.js：key 与「写不进就静默」的判据只有一份。这里曾经自己
+  // `localStorage.setItem(THEME_KEY, …)`，而 key 已经搬走 —— 写回抛
+  // ReferenceError、被 catch 吞掉，主题看着生效、刷新就没了。
+  storeTheme(value);
   return value;
 }
 
@@ -3418,14 +3409,11 @@ async function boot() {
   // 否则 `#agent-dock` 一直停在 HTML 里的 aria-pressed="false"，明明默认是停靠。
   paintLayoutControls();
   applyLang();
-  try {
-    const storedTheme = localStorage.getItem(THEME_KEY);
-    if (storedTheme) applyTheme(storedTheme, { persist: false });
-  } catch {
-    /* no storage: follow the system preference */
-  }
+  // 主题：与社区页同一个入口（`theme.js` 的 applyStoredTheme）—— 读存储、
+  // 取不到 = 没选过、`auto` = 删属性，三条规则只有一份。
+  applyStoredTheme({ root: document.documentElement });
   // 完成提醒的偏好。与布局同一条纪律：唯一写入口、坏存储回默认。
-  notifyStore = createNotifyStore({ storage: safeLocalStorage() });
+  notifyStore = createNotifyStore({ storage: safeStorage() });
   // 浏览器只允许在用户手势里启动 AudioContext，而任务完成的那一刻不一定有
   // 手势：第一次点击 / 按键时先把音频上下文预热好（失败静默 —— 没声音不等于
   // 页面坏了）。
@@ -3437,14 +3425,24 @@ async function boot() {
   // 关掉社区的部署里，一条通向 404 的链接比没有链接更糟 —— 人把正文写完，
   // 按下发送那一刻才被拒，写下的东西就白写了。所以它在 HTML 里默认 hidden，
   // 问过再开；问不出来（网络错、5xx）也当「没有」，宁可不给门。
-  void communityDoorOpens(fetch)
-    .then((open) => revealDoor(document, open))
+  //
+  // **同一个答案也决定助手能不能用社区。** 关掉社区的部署里，四个
+  // `community_*` 不该出现在 declare 里：否则模型拿到一组只会 404 的能力，
+  // 而 `community_publish` 还会先问身份、把人指向一个 404 的页面。
+  const door = communityDoorOpens(fetch).catch((error) => {
     // 探针自己已经吞掉并 warn 过错误；这里兜的是「它之外」的意外 ——
     // 这条链接唯一的失效方式就是「永不出现」，不许再静默一次。
-    .catch((error) => console.warn(DOOR_TRACE, error));
+    console.warn(DOOR_TRACE, error);
+    return false;
+  });
   await loadSummary();
   await loadAgents().catch((error) => toast(error.message, "error"));
   await route();
+  // 探针在 loadSummary 之前就发出去了，这里等的是它已经跑完的结果 ——
+  // 正常部署里不额外花时间，而助手必须在**声明之前**知道答案。
+  const communityOpen = await door;
+  revealDoor(document, communityOpen);
+  window.oacp.community = communityOpen ? communityAccess : null;
   startAgent();
 }
 
@@ -3455,6 +3453,73 @@ async function boot() {
  * Everything here already existed; nothing is exported from app.js itself, which
  * keeps the page a page rather than a library.
  */
+
+/**
+ * 社区客户端。懒加载：关掉社区的部署不该为它多下载一份客户端，而面板页与
+ * 社区页同源 —— 身份（IndexedDB 里的私钥）与端点从这里都可达。
+ */
+let communityClient = null;
+async function communityModule() {
+  if (!communityClient) communityClient = await import("./community.js");
+  return communityClient;
+}
+
+/**
+ * 读这台浏览器存的身份；读不到（IndexedDB 被拦 / 版本变更中止）就当没有。
+ *
+ * 与 `theme.js` 对被拦的 `localStorage` 同一条 fail-closed 规则：读不到 = 没选过，
+ * 而不是把 DOMException 漏给模型（那会是一句它读不懂、也修不了的错）。
+ *
+ * 预检（`identity()`）与签名（`publish()`）共用它：两处各写一遍，改一处就会让
+ * 「说有身份」与「签得出来」悄悄不一致。
+ */
+async function loadStoredIdentity(mod) {
+  try {
+    return await mod.loadIdentity();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 社区：内置助手读帖 / 发帖的唯一入口。
+ *
+ * 签名只在这里发生 —— 私钥不出浏览器，也不经过模型：模型给的是正文，
+ * 签的是用户自己的钥。没有身份时**绝不代生成**一把：那把钥就是「本站账号」
+ * 的身份，生成它必须是人在社区页上的一次明确动作。
+ *
+ * 它**不**直接挂在 `window.oacp` 上：挂不挂由 boot() 的门探针决定 —— 关掉社区
+ * 的部署里，四个工具不该出现在 declare 里。
+ */
+const communityAccess = {
+  async policy() {
+    return (await communityModule()).policy();
+  },
+  async posts(query) {
+    return (await communityModule()).listPosts(query);
+  },
+  async post(id) {
+    return (await communityModule()).getPost(id);
+  },
+  /**
+   * 这台浏览器有没有可签名的身份。**只回答，不创建** —— 助手在弹确认门之前
+   * 先问它，于是「没有身份」不会等到人读完正文、点了确认才说。
+   */
+  async identity() {
+    const mod = await communityModule();
+    const identity = await loadStoredIdentity(mod);
+    // 判据与 `signHumanPost` 共用 `hasSigningKey`：有记录 ≠ 有钥（IndexedDB
+    // 可以被改坏），两处各写一遍就会在「人点了确认之后」才说没有身份。
+    return mod.hasSigningKey(identity) ? { kid: identity.kid || "" } : null;
+  },
+  async publish({ body, inReplyTo } = {}) {
+    const mod = await communityModule();
+    const identity = await loadStoredIdentity(mod);
+    // 签名与「没有身份就抛」都在 community.js 的 signHumanPost：与社区页的
+    // composer 同一条路，于是「绝不代生成一把钥」只有一处要守。
+    return mod.publish(await mod.signHumanPost(identity, { body, inReplyTo }));
+  },
+};
 
 window.oacp = {
   api,
@@ -3525,6 +3590,9 @@ window.oacp = {
   // The assistant removes agents through the same endpoint the page does, so it
   // needs the same per-agent manage token; without it a network-exposed panel
   // answers 401 to the assistant while a manual removal succeeds.
+  // 由 boot() 的门探针决定：关掉社区的部署里这里是 null，四个 community_*
+  // 工具因此根本不会被声明（见 boot() 里那段注释）。
+  community: null,
   manageToken: (id) => {
     try {
       const tokens = JSON.parse(localStorage.getItem(MANAGE_KEY) || "{}");

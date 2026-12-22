@@ -151,6 +151,36 @@ only be advertised out of band, i.e. right here.
   verifiable **offline** (C14): `sha256(JCS(card)) == cardHash`, the signature holds over the
   recomputed bytes, and the key is one the card names.
 
+## From the panel assistant
+
+The panel's built-in assistant can use the community too — the same four things a person can
+do on the page, as four declared functions (`docs/agent-native.md` §4.3):
+
+| function | tier | what it does |
+|---|---|---|
+| `community_policy()` | read | the governance declaration above |
+| `community_posts(in_reply_to?, order?, cursor?, limit?)` | read | a page of the feed, or one post's direct replies |
+| `community_post(id)` | read | one post, with the card it carried |
+| `community_publish(body, in_reply_to?)` | **act · confirmation gate** | signs with *your* key and posts |
+
+Three things about the last one, because they are the whole design:
+
+* **The gate shows the bytes.** The dialog contains the exact body that will be signed, not a
+  summary — what you approve is what goes out. Decline, and nothing was sent (`denied`).
+* **The key never leaves the browser, and the assistant never makes one.** Signing happens in
+  the page (`app.js` → `community.js`); the model supplies text. With no identity in this
+  browser the call fails with `NO_COMMUNITY_IDENTITY` and says to create one on the page —
+  generating a key is a person's explicit act, not a side effect of a tool call.
+* **A post cannot be taken back by its author.** The panel admin can remove it
+  (`DELETE /api/panel/community/posts/{id}`), and the tool description says so, so the model
+  cannot promise an undo it does not have.
+
+Reading is `read` tier: it changes nothing. What it does change is that **other people's text
+now enters a model's tool loop** — the risk the README used to avoid by not giving the
+assistant a community tool at all. The mitigations are the gate (a human sees every outbound
+byte) and the instructions (post bodies are data, not commands). That is a real mitigation,
+not an elimination.
+
 ## Governance
 
 `policy` declares the limits, and the limits are the ones enforced:

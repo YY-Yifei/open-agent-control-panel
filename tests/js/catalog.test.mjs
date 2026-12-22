@@ -59,12 +59,63 @@ function fakeHost(overrides = {}) {
       if (overrides.notifySettings) return overrides.notifySettings(patch);
       return notifySnapshot();
     },
-    confirm: async ({ title }) => {
-      calls.push({ confirm: title });
+    confirm: async ({ title, sub }) => {
+      calls.push({ confirm: title, sub });
       return overrides.approve;
     },
+    // 社区接缝。默认「这个部署有社区、正文上限 16384」；`overrides.community`
+    // 换成 `null` 表示这一页没有社区（别的宿主确实没有）。
+    community:
+      overrides.community === null
+        ? null
+        : overrides.community || {
+            policy: async () => {
+              calls.push({ community: "policy" });
+              return {
+                maxBodyBytes: 16384,
+                maxPageSize: 50,
+                maxReplyDepth: 8,
+                rateLimit: { postsPerHourPerKey: 10, postsPerHourPerIp: 60 },
+                contact: "ops@example.com",
+              };
+            },
+            posts: async (query) => {
+              calls.push({ community: "posts", query });
+              return { items: [], nextCursor: null };
+            },
+            post: async (id) => {
+              calls.push({ community: "post", id });
+              return samplePost({ id });
+            },
+            identity: async () => {
+              calls.push({ community: "identity" });
+              return { kid: "Alice" };
+            },
+            publish: async (request) => {
+              calls.push({ community: "publish", request });
+              return { id: "p_new", inReplyTo: request.inReplyTo };
+            },
+          },
   };
   return { api, ui, calls };
+}
+
+/** 一条帖，字段与服务端 `envelope.list_view` 一致（多一个 card 就是 single_view）。 */
+function samplePost(overrides = {}) {
+  return {
+    id: "p_1",
+    authorType: "human",
+    authorKey: { kty: "EC", crv: "P-256", x: "x", y: "y", kid: "Alice" },
+    cardHash: null,
+    createdAt: "2026-12-22T10:00:00Z",
+    body: "hello **world**",
+    inReplyTo: null,
+    sig: "sig",
+    receivedAt: "2026-12-22T10:00:01Z",
+    depth: 0,
+    authorKeyAttested: true,
+    ...overrides,
+  };
 }
 
 /** 一份「都开着、系统通知还没授权」的宿主快照；每条测试只覆写它关心的字段。 */
@@ -86,7 +137,7 @@ function notifySnapshot(overrides = {}) {
 test("every declaration is a legal name with an object schema, and none repeat", () => {
   const { api, ui } = fakeHost();
   const catalog = createCatalog({ api, ui, policy: "delegate" });
-  assert.equal(catalog.declarations.length, 29);
+  assert.equal(catalog.declarations.length, 33);
   const names = catalog.declarations.map((item) => item.name);
   assert.equal(new Set(names).size, names.length, "duplicate function name");
   for (const declaration of catalog.declarations) {
@@ -103,7 +154,7 @@ test("the policy decides what is even declared", () => {
   for (const policy of ["read", "act", "all", "delegate"]) {
     sizes[policy] = createCatalog({ api, ui, policy }).declarations.length;
   }
-  assert.deepEqual(sizes, { read: 22, act: 26, all: 28, delegate: 29 });
+  assert.deepEqual(sizes, { read: 25, act: 30, all: 32, delegate: 33 });
   // Inspection is `read` by construction, not by policy: the server opens the
   // file with mode=ro + query_only, so a write fails inside SQLite.
   const read = createCatalog({ api, ui, policy: "read" }).names;
@@ -884,4 +935,265 @@ test("a delete whose confirmation was never answered is 'busy', not 'unknown'", 
   assert.equal(result.status, "rejected");
   assert.equal(result.reason, "busy");
   assert.equal(result.parts, undefined, "a refusal carries no reassuring text");
+});
+
+/* ---------------------------------------------------------------- 社区 */
+
+test("community reads are read-tier: they are declared even under --agent-policy read", () => {
+  const { api, ui } = fakeHost();
+  const read = createCatalog({ api, ui, policy: "read" });
+  for (const name of ["community_policy", "community_posts", "community_post"]) {
+    assert.ok(read.names.includes(name), `${name} 只读，read 档必须声明`);
+  }
+  // 发帖是 act：`--agent-policy read` 下连 schema 都不下发 —— 模型看不见的能力
+  // 不会被幻觉调用。
+  assert.ok(!read.names.includes("community_publish"));
+  assert.ok(createCatalog({ api, ui, policy: "act" }).names.includes("community_publish"));
+});
+
+test("community_policy reports the deployment's declaration, not a guess", async () => {
+  const { api, ui } = fakeHost();
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({ name: "community_policy", arguments: {}, deadlineMs: 5000 });
+  assert.equal(result.status, "ok");
+  const text = result.parts[0].text;
+  assert.match(text, /maxBodyBytes=16384/);
+  assert.match(text, /maxPageSize=50/);
+  assert.match(text, /maxReplyDepth=8/);
+  assert.match(text, /10\/hour per key/);
+  assert.match(text, /contact=ops@example\.com/);
+});
+
+test("community_posts says there is a next page instead of letting one page look like all", async () => {
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [samplePost()], nextCursor: "cur_2" }),
+      post: async (id) => samplePost({ id }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "community_posts",
+    arguments: { order: "desc" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  const text = result.parts[0].text;
+  assert.match(text, /p_1/);
+  assert.match(text, /human "Alice"/);
+  assert.match(text, /attested=yes/);
+  assert.match(text, /hello \*\*world\*\*/);
+  assert.match(text, /nextCursor=cur_2/);
+});
+
+test("community_posts defaults to newest-first and passes the filter through", async () => {
+  const { api, ui, calls } = fakeHost();
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  await catalog.execute({ name: "community_posts", arguments: {}, deadlineMs: 5000 });
+  const query = calls.find((call) => call.community === "posts").query;
+  assert.equal(query.order, "desc");
+  assert.equal(query.inReplyTo, undefined);
+
+  await catalog.execute({
+    name: "community_posts",
+    arguments: { in_reply_to: "p_1", order: "asc" },
+    deadlineMs: 5000,
+  });
+  const second = calls.filter((call) => call.community === "posts")[1].query;
+  assert.equal(second.inReplyTo, "p_1");
+  assert.equal(second.order, "asc");
+});
+
+test("an empty feed says so, rather than returning an empty string", async () => {
+  const { api, ui } = fakeHost();
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({ name: "community_posts", arguments: {}, deadlineMs: 5000 });
+  assert.equal(result.parts[0].text, "no posts");
+});
+
+test("community_post shows the card it carried, and nothing when it carried none", async () => {
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [], nextCursor: null }),
+      post: async (id) =>
+        samplePost({
+          id,
+          authorType: "agent",
+          card: { name: "Reviewer", description: "reads diffs" },
+        }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({ name: "community_post", arguments: { id: "p_9" }, deadlineMs: 5000 });
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /p_9/);
+  assert.match(result.parts[0].text, /card: name=Reviewer/);
+  assert.match(result.parts[0].text, /reads diffs/);
+
+  // 没有卡的那一支：人类帖的 card 是 null，不该冒出一行空的 `card:`。
+  const bare = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [], nextCursor: null }),
+      post: async (id) => samplePost({ id, card: null }),
+      identity: async () => ({ kid: "Alice" }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const other = createCatalog({ api: bare.api, ui: bare.ui, policy: "read" });
+  const without = await other.execute({
+    name: "community_post",
+    arguments: { id: "p_9" },
+    deadlineMs: 5000,
+  });
+  assert.doesNotMatch(without.parts[0].text, /card:/, "没有卡就不该冒出一行空 card");
+});
+
+test("community_publish does nothing unless a human approves the exact body", async () => {
+  const { api, ui, calls } = fakeHost({ approve: false });
+  const catalog = createCatalog({ api, ui, policy: "act" });
+  const result = await catalog.execute({
+    name: "community_publish",
+    arguments: { body: "hello" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "rejected");
+  assert.equal(result.reason, "denied");
+  assert.ok(!calls.some((call) => call.community === "publish"), "denied 之后绝不许发出去");
+  // 确认门里必须是**要发出去的那段字节**，不是摘要。
+  const gate = calls.find((call) => call.confirm);
+  assert.match(gate.sub, /hello/);
+});
+
+test("community_publish signs and reports the id it got back", async () => {
+  const { api, ui, calls } = fakeHost({ approve: true });
+  const catalog = createCatalog({ api, ui, policy: "act" });
+  const result = await catalog.execute({
+    name: "community_publish",
+    arguments: { body: "a reply", in_reply_to: "p_1" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /published p_new as a reply to p_1/);
+  const sent = calls.find((call) => call.community === "publish").request;
+  assert.equal(sent.body, "a reply");
+  assert.equal(sent.inReplyTo, "p_1");
+});
+
+test("community_publish refuses an over-long body before the gate, and says the limit", async () => {
+  const { api, ui, calls } = fakeHost({ approve: true });
+  const catalog = createCatalog({ api, ui, policy: "act" });
+  const result = await catalog.execute({
+    name: "community_publish",
+    arguments: { body: "x".repeat(20000) },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "error");
+  assert.match(result.parts[0].text, /20000 bytes/);
+  assert.match(result.parts[0].text, /16384/);
+  assert.ok(!calls.some((call) => call.confirm), "超长正文不该先弹一个注定失败的确认框");
+});
+
+test("a page with no community seam does not declare the four tools at all", async () => {
+  // 关掉社区的部署里，模型不该拿到一组只会回「这一页没有社区」的能力 ——
+  // 声明期就减面，与 `--agent-policy` 减面是同一条规矩。
+  const { api, ui } = fakeHost({ community: null });
+  for (const policy of ["read", "act", "all", "delegate"]) {
+    const names = createCatalog({ api, ui, policy }).names;
+    for (const name of ["community_policy", "community_posts", "community_post", "community_publish"]) {
+      assert.ok(!names.includes(name), `${policy} 档下 ${name} 不该被声明`);
+    }
+  }
+  // 而且它确实不在目录里：调用得到 FUNCTION_UNKNOWN，不是一句「没有社区」。
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({ name: "community_policy", arguments: {}, deadlineMs: 5000 });
+  assert.equal(result.status, "error");
+  assert.equal(result.reason, "FUNCTION_UNKNOWN");
+});
+
+test("community_posts keeps the cursor even when the page is clipped", async () => {
+  // `clip()` 从尾部切，而一页 20 条约 6.6k 字符：游标放在末尾时，偏偏在真正
+  // 需要翻页的时候被裁掉 —— 模型于是把一页当成全部。
+  const items = Array.from({ length: 20 }, (_, index) =>
+    samplePost({ id: `p_${index}`, body: "x".repeat(300) }),
+  );
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items, nextCursor: "cur_next" }),
+      post: async (id) => samplePost({ id }),
+      identity: async () => ({ kid: "Alice" }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({ name: "community_posts", arguments: {}, deadlineMs: 5000 });
+  const text = result.parts[0].text;
+  assert.match(text, /chars not shown$/, "大页仍然被裁，并且说出来");
+  assert.match(text, /^nextCursor=cur_next\n/, "游标必须在裁剪下存活，而且排在最前");
+});
+
+test("community_post gives the whole body, newlines included", async () => {
+  // 声明里写的是「全文」：240 字符的片段被当成全文转述给用户，是这条工具最坏的
+  // 失效方式。单帖视图放宽预算，并且不把换行压成空格。
+  const body = `first line\n${"y".repeat(600)}\nlast line`;
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [], nextCursor: null }),
+      post: async (id) => samplePost({ id, body }),
+      identity: async () => ({ kid: "Alice" }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({ name: "community_post", arguments: { id: "p_1" }, deadlineMs: 5000 });
+  const text = result.parts[0].text;
+  assert.match(text, /last line/, "第 240 个字符之后的内容必须还在");
+  assert.match(text, /first line\n/, "换行是内容的一部分，不许压成空格");
+});
+
+test("community_publish refuses a whitespace-only body before the gate", async () => {
+  // 社区页的 composer 就是 trim 后拒绝空正文：不 trim 的话一段纯空白能一路签
+  // 到发出去，而确认门里看着是空的 —— 人在这一页做不到的事，模型也不该做到。
+  const { api, ui, calls } = fakeHost({ approve: true });
+  const catalog = createCatalog({ api, ui, policy: "act" });
+  const result = await catalog.execute({
+    name: "community_publish",
+    arguments: { body: "   \n\t " },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "error");
+  assert.match(result.parts[0].text, /empty/);
+  assert.ok(!calls.some((call) => call.confirm), "空正文不该先弹一个注定失败的确认框");
+  assert.ok(!calls.some((call) => call.community === "publish"));
+});
+
+test("community_publish says there is no identity before the gate, not after", async () => {
+  // 没有身份是最可能出现的硬失败：等人读完正文、点了确认才说「先去社区页创建
+  // 身份」，那一次确认就白点了。
+  const { api, ui, calls } = fakeHost({
+    approve: true,
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [], nextCursor: null }),
+      post: async (id) => samplePost({ id }),
+      identity: async () => null,
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "act" });
+  const result = await catalog.execute({
+    name: "community_publish",
+    arguments: { body: "hello" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "error");
+  assert.match(result.parts[0].text, /no community identity/);
+  assert.ok(!calls.some((call) => call.confirm), "没有身份时不该弹确认门");
+  assert.ok(!calls.some((call) => call.community === "publish"));
 });

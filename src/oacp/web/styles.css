@@ -10,6 +10,9 @@
 }
 
 :root {
+  /* 原生控件（滚动条、光标、选区、下拉）按哪一套画。没有它，深色页面里的
+     textarea 滚动条与选区仍是浅色的 —— 输入框背景被 --bg 盖住了，这两样盖不住。 */
+  color-scheme: light;
   --bg: #ffffff;
   --bg-soft: #f6f7f9;
   --bg-hover: #eef0f3;
@@ -42,6 +45,7 @@
 }
 
 :root[data-theme="dark"] {
+  color-scheme: dark;
   --bg: #17191c;
   --bg-soft: #1e2125;
   --bg-hover: #262a2f;
@@ -58,9 +62,17 @@
 }
 
 /* No choice stored (or "auto") = follow the system; an explicit light choice
-   must win over a dark system preference. */
+   must win over a dark system preference.
+
+   深色 token 在这里与上面 `:root[data-theme="dark"]` 各写一份，是**纯 CSS 的
+   极限**：一条声明块没法同时挂在「属性选择器」和「媒体查询里的选择器」上，
+   而 `light-dark()` 要的浏览器基线（Chrome 123 / Safari 17.5 / Firefox 120）
+   这个仓库没有声明过 —— 换过去等于让老浏览器整页失去颜色。所以两份留着，
+   由 `tests/test_web_styles.py` 逐条比对它们**必须相等**：漂了就是红的，
+   而不是「深色系统上某个颜色悄悄不对」。 */
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
+    color-scheme: dark;
     --bg: #17191c;
     --bg-soft: #1e2125;
     --bg-hover: #262a2f;
@@ -516,6 +528,15 @@ a { color: inherit; text-decoration: none; }
 .modal {
   width: 100%;
   max-width: 440px;
+  /* 确认门要把**整段**正文给用户看（社区发帖），所以弹窗自己限高并滚动：
+     内容比视口高时，`align-items: center` 会把 footer 顶到视野外，人就被锁在
+     一个点不到「确认」的弹窗里。
+     用 `100%` 而不是 `calc(100vh - 40px)`：弹窗的包含块就是 `.modal-backdrop`
+     的内容盒（`position: fixed; inset: 0; padding: 20px`），百分比是**精确**的；
+     而移动浏览器的 `vh` 是「大视口」，比 fixed 背板实际占的「可视视口」高，
+     那个值仍可能把 footer 顶出去 —— 正是这里要防的那件事。 */
+  max-height: 100%;
+  overflow-y: auto;
   padding: 18px 20px;
   border-radius: 10px;
   background: var(--bg);
@@ -534,6 +555,10 @@ a { color: inherit; text-decoration: none; }
   color: var(--muted);
   font-size: 12px;
   line-height: 1.6;
+  /* 正文里的换行是内容的一部分（社区发帖的确认门要原样显示要发出去的那段话）。
+     默认的 `normal` 会把多行正文压成一行，人确认的就不是他要发的东西了。 */
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .modal footer {

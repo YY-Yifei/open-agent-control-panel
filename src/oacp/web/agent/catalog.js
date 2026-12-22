@@ -24,6 +24,9 @@ import { DRAWER, READING_NAMES, READING_PRESETS, SIDEBAR } from "../layout.js";
 // 音色名同理：设置面板、schema 的 enum 与合成表只该有一份名单 ——
 // 各写一份，迟早出现「设置面板里能选、模型说它不存在」的音色。
 import { FIELDS, SOUND_DEFAULT, SOUND_NAMES, VOLUME } from "../notify.js";
+// 主题的三个取值只有一份（theme.js）：schema 的 enum 与页面写入的归一化各写一份，
+// 迟早出现「schema 收 auto、页面不认」这种只有模型会撞上的错位。
+import { THEME_HINTS, THEME_VALUES } from "../theme.js";
 
 /** Result text larger than this is cut before it reaches the model. */
 export const MAX_RESULT_CHARS = 4000;
@@ -78,6 +81,44 @@ function formatTask(item) {
   const bits = [`  ${item.id}  "${line(item.title, 40)}"  ${item.state}`];
   bits.push(`    agent=${item.agentName || item.agentId} created=${stamp(item.createdAt)}`);
   if (item.sessionId) bits.push(`    session=${item.sessionId}`);
+  return bits.join("\n");
+}
+
+/** 单帖视图里正文的预算：留出头部与卡片的余量，让 `clip()` 不必再切一次。 */
+const POST_BODY_CHARS = MAX_RESULT_CHARS - 1000;
+
+/**
+ * 一条社区帖的摘要。
+ *
+ * 只给**事实**（作者类型、kid、是否被本站担保、深度、正文），不给徽章文案：
+ * 徽章的四种说法是给人看的（`community.js` 的 `badgeKind`），模型要的是能判断的
+ * 字段。正文是别人写的话 —— 截断在这里，模型读到的就是截断后的。
+ *
+ * `multiline` 是单帖视图用的：正文按原样给（换行是内容的一部分，列表里才压成
+ * 一行），预算也放到 `POST_BODY_CHARS` —— 否则「读一条帖的全文」这个描述是假的，
+ * 模型会把 240 字符的片段当成全文转述给用户。
+ */
+function formatPost(post, { bodyChars = 240, multiline = false } = {}) {
+  const key = (post && post.authorKey) || {};
+  const kid = typeof key.kid === "string" ? key.kid.trim() : "";
+  const bits = [
+    `  ${post.id}  ${post.authorType}${kid ? ` "${line(kid, 40)}"` : ""}  ${stamp(post.createdAt)}`,
+  ];
+  bits.push(
+    `    attested=${post.authorKeyAttested ? "yes" : "no"} depth=${post.depth}` +
+      (post.inReplyTo ? `  reply-to=${post.inReplyTo}` : ""),
+  );
+  const body = String(post.body === null || post.body === undefined ? "" : post.body);
+  if (!multiline) {
+    bits.push(`    ${line(body, bodyChars)}`);
+    return bits.join("\n");
+  }
+  bits.push("    body:");
+  bits.push(
+    body.length > bodyChars
+      ? `${body.slice(0, bodyChars)}\n… +${body.length - bodyChars} chars not shown`
+      : body,
+  );
   return bits.join("\n");
 }
 
@@ -270,6 +311,16 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
     required,
   });
 
+  // 社区接缝。**兜底**：四条 `needs: "community"` 的声明在 `active` 过滤里已经
+  // 被摘掉了，所以正常路径上这里不会抛；留着是为了「以后有人加了社区工具却忘了
+  // 打 `needs` 标签」时，报一句人话而不是 TypeError —— 「这个部署没有社区」和
+  // 「工具坏了」是两件要说得很不一样的事。
+  const communitySeam = () => {
+    const seam = ui.community;
+    if (!seam) throw new Error("this page has no community access");
+    return seam;
+  };
+
   const entries = [
     // ----------------------------------------------------------- ui (browser only)
     {
@@ -278,7 +329,11 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
         name: "ui_theme",
         description: "切换面板主题（浅色 / 深色 / 跟随系统）。用户说「换个深色」「暗色模式」时用它。",
         timeoutMs: 5000,
-        parameters: object({ theme: { type: "string", enum: ["light", "dark", "auto"], description: "light=浅色, dark=深色, auto=跟随系统" } }, ["theme"]),
+        parameters: object({ theme: { type: "string", enum: THEME_VALUES,
+          // 说法由 `THEME_HINTS` 拼：多一个取值时 schema 会收、描述也跟着走，
+          // 不会出现「schema 收了、描述还停在三种」的漂移。
+          // 缺 hint 就退回取值本身：多一个取值时描述是 `neon=neon`，不是 `neon=undefined`。
+          description: THEME_VALUES.map((value) => `${value}=${THEME_HINTS[value] ?? value}`).join(", "), } }, ["theme"]),
       },
       run: async ({ theme }) => {
         ui.setTheme(theme);
@@ -984,6 +1039,193 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
       },
     },
 
+    // ------------------------------------------------------- community (ADP v0)
+    //
+    // 读帖是 read：它不动任何东西。发帖是 **act + 确认门**，不是 delegate ——
+    // 理由写在 docs/agent-native.md §4.3：delegate 档的 `panel_send_message` 危险
+    // 在「**没有人在场**的对外动作」（agent 指挥 agent、可能成环），而这里每一次
+    // 发布都卡在用户眼前：弹窗里是**要发出去的那段字节**，用户不点就什么都没发生。
+    // 把发帖放进 delegate，等于逼用户为了发一条帖去打开 agent 互相指挥的开关。
+    {
+      tier: TIER_READ,
+      // 这一页没有社区接缝时，这条声明根本不下发（见下面的 active 过滤）。
+      needs: "community",
+      declaration: {
+        name: "community_policy",
+        description:
+          "读这个部署的社区治理声明：正文最多多少字节、一页几条、回复最深几层、发帖限速、联系方式。用户问「这里能发多长」「有没有社区」时用它。",
+        timeoutMs: 15000,
+        parameters: object({}, []),
+      },
+      run: async () => {
+        // 接缝回 null（别的主机的空 200）也当「什么都没声明」：`null.rateLimit`
+        // 到模型那里是 EXECUTION_FAILED（「工具坏了」），而缺席该是一句话。
+        const declaration = (await communitySeam().policy()) || {};
+        const rate = declaration.rateLimit || {};
+        // 缺字段时说「没声明」，不把 `undefined` 念给模型 —— 与 permissionLine /
+        // blockedLine 同一条规矩：缺席要变成一句话，不是漏出来。
+        const lines = [
+          `maxBodyBytes=${declaration.maxBodyBytes ?? "unstated"}`,
+          `maxPageSize=${declaration.maxPageSize ?? "unstated"}`,
+          `maxReplyDepth=${declaration.maxReplyDepth ?? "unstated"}`,
+          `rateLimit: ${rate.postsPerHourPerKey ?? "unstated"}/hour per key, ${
+            rate.postsPerHourPerIp ?? "unstated"
+          }/hour per IP`,
+        ];
+        if (declaration.contact) lines.push(`contact=${line(declaration.contact, 120)}`);
+        return lines.join("\n");
+      },
+    },
+    {
+      tier: TIER_READ,
+      // 这一页没有社区接缝时，这条声明根本不下发（见下面的 active 过滤）。
+      needs: "community",
+      declaration: {
+        name: "community_posts",
+        description:
+          "列社区里的帖：不给 in_reply_to 就是时间线（所有层级），给了就只看那条帖的直接回复。用户问「社区里有什么」「这条帖有人回吗」时用它。",
+        timeoutMs: 15000,
+        parameters: object({
+          in_reply_to: {
+            type: "string",
+            minLength: 1,
+            maxLength: 120,
+            description: "只看这条帖的直接回复；不传该字段 = 时间线（传空字符串会被拒）",
+          },
+          order: {
+            type: "string",
+            enum: ["desc", "asc"],
+            description: "desc=从新到旧（默认）；asc=从旧到新",
+          },
+          cursor: {
+            type: "string",
+            maxLength: 400,
+            description:
+              "上一页返回的 nextCursor；留空 = 第一页。翻页时 order 与 in_reply_to 必须与上一页一致 —— 游标绑定方向与过滤，不一致会回 BAD_CURSOR",
+          },
+          limit: {
+            type: "integer",
+            minimum: 1,
+            // 留空不是 maxPageSize：服务端 `_page_size` 走的是
+            // `min(DEFAULT_PAGE_SIZE=20, maxPageSize)`。说成 maxPageSize 会让模型
+            // 把 20 条当成 50 条，进而以为时间线比实际短。
+            description: "一页几条；留空 = 服务端默认页大小（不超过 policy.maxPageSize）",
+          },
+        }, []),
+      },
+      run: async ({ in_reply_to, order, cursor, limit }) => {
+        const page = await communitySeam().posts({
+          inReplyTo: in_reply_to,
+          order: order || "desc",
+          cursor,
+          limit,
+        });
+        const items = (page && page.items) || [];
+        if (!items.length) return "no posts";
+        const body = items.map((post) => formatPost(post)).join("\n");
+        // 游标是「还有下一页」的唯一凭据：放在**最前**。`clip()` 从尾部切，
+        // 放在末尾时一页 20 条（约 6.6k 字符）正好把它裁掉 —— 偏偏在真正需要
+        // 翻页的时候丢掉，与「不说出来模型会把一页当成全部」是同一个错。
+        return clip(`${page.nextCursor ? `nextCursor=${page.nextCursor}\n` : ""}${body}`);
+      },
+    },
+    {
+      tier: TIER_READ,
+      // 这一页没有社区接缝时，这条声明根本不下发（见下面的 active 过滤）。
+      needs: "community",
+      declaration: {
+        name: "community_post",
+        description:
+          "读一条帖的正文（过长时截断并注明还差多少字符），含它内联的作者卡。用户给了帖 id、或要看清某条帖到底写了什么时用它。",
+        timeoutMs: 15000,
+        parameters: object({ id: { type: "string", minLength: 1, maxLength: 120 } }, ["id"]),
+      },
+      run: async ({ id }) => {
+        const post = await communitySeam().post(id);
+        // 接缝返回 null（别的主机的空 200）时给人话：`formatPost` 会直接读
+        // `post.id`，而 TypeError 到模型那里是 EXECUTION_FAILED ——「工具坏了」，
+        // 与「这条帖不在」是两件要说得很不一样的事。
+        if (!post) throw new Error(`no post with id ${id}`);
+        const card = post.card && typeof post.card === "object" ? post.card : null;
+        // 单帖要的是全文：正文预算放到结果预算这一级，换行也留着。
+        const lines = [formatPost(post, { bodyChars: POST_BODY_CHARS, multiline: true })];
+        if (card) {
+          lines.push(`  card: name=${line(card.name, 60)}`);
+          if (card.description) lines.push(`    ${line(card.description, 240)}`);
+        }
+        return clip(lines.join("\n"));
+      },
+    },
+    {
+      tier: TIER_ACT,
+      // 这一页没有社区接缝时，这条声明根本不下发（见下面的 active 过滤）。
+      needs: "community",
+      declaration: {
+        name: "community_publish",
+        description:
+          "以用户自己的密钥签名，往社区发一条帖或回复。会先弹窗把正文原样给用户看并要求确认；用户不点，就什么都不会发生。发出去之后发帖人自己撤不回。",
+        // 确认门要等人读完一整段正文，所以期限得盖住一个人，不是一次请求。
+        timeoutMs: 120000,
+        parameters: object({
+          body: {
+            type: "string",
+            minLength: 1,
+            // 不写 maxLength：上限由**部署**声明（policy.maxBodyBytes），写死一个数
+            // 就会在部署放宽之后把模型挡在它自己的 schema 外面，而它无从知道为什么。
+            description: "正文（纯文本；社区页按 Markdown 排版显示）",
+          },
+          in_reply_to: {
+            type: "string",
+            minLength: 1,
+            maxLength: 120,
+            description: "要回复的帖 id；不传该字段 = 新帖（传空字符串会被拒）",
+          },
+        }, ["body"]),
+      },
+      run: async ({ body: raw, in_reply_to }, ctx) => {
+        const seam = communitySeam();
+        // 社区页的 composer 就是 trim 后拒绝空正文（community.js 的 submit）；
+        // 不 trim 的话一段纯空白能一路签到发出去，而确认门里看着是空的 ——
+        // 人在这一页做不到的事，模型也不该做到。
+        const body = String(raw).trim();
+        if (!body) throw new Error("body is empty once whitespace is trimmed");
+        // 没有身份是最可能出现的硬失败，而它必须在**弹确认门之前**说：否则人
+        // 读完正文、点了确认，才被告知「先去社区页创建身份」，那一次确认白点了。
+        const identity = await seam.identity();
+        if (!identity) {
+          throw new Error(
+            "this browser has no community identity yet — open the community page and create one",
+          );
+        }
+        // 先问 policy 再比字节数：超了要说清楚差多少，而不是让服务端回一个
+        // BODY_TOO_LARGE 让模型自己猜上限。
+        // 与 `community_policy` 同一条：接缝回 null（别的主机的空 200）当「什么都没
+        // 声明」，而不是 `null.maxBodyBytes` 的 TypeError（模型读到的是「工具坏了」）。
+        const declaration = (await seam.policy()) || {};
+        const bytes = new TextEncoder().encode(body).length;
+        if (typeof declaration.maxBodyBytes === "number" && bytes > declaration.maxBodyBytes) {
+          throw new Error(
+            `body is ${bytes} bytes; this deployment accepts ${declaration.maxBodyBytes} — shorten it`,
+          );
+        }
+        // 确认门里是**要发出去的那段字节**，不是摘要：人确认的必须就是发出去的。
+        const approved = await ctx.confirm({
+          title: in_reply_to ? "回复这条帖" : "发一条帖",
+          sub: `${in_reply_to ? `回复 ${in_reply_to}` : "新帖"}，以你的密钥签名${
+            identity.kid ? `（${identity.kid}）` : ""
+          }：\n\n${body}`,
+        });
+        if (!approved) throw ctx.rejected(ctx.signal.aborted ? "busy" : "denied");
+        ctx.markDispatched();
+        // 这一步在 `markDispatched()` **之后**：接缝回 null 时抛 TypeError 会被报成
+        // `error`，模型会当成「没发成功」并重试 —— 正好是重复发帖。所以空回退，
+        // 并在没有 id 时如实说「返回里没有 id」。
+        const created = (await seam.publish({ body, inReplyTo: in_reply_to || null })) || {};
+        const id = created.id || "(no id in the response)";
+        return `published ${id}${created.inReplyTo ? ` as a reply to ${created.inReplyTo}` : ""}`;
+      },
+    },
+
     // ---------------------------------------------------- panel: destroy (gated)
     {
       tier: TIER_DESTROY,
@@ -1072,7 +1314,12 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
   ];
 
   const allowed = new Set(POLICY_TIERS[policy] || POLICY_TIERS.act);
-  const active = entries.filter((entry) => allowed.has(entry.tier));
+  // 声明期就减面：页面没有社区接缝（这个部署关掉了社区）时，四个 `community_*`
+  // 连 schema 都不下发 —— 否则模型拿到一组只会回「这一页没有社区」的能力，
+  // 而 `community_publish` 还会先问身份、把人指向一个 404 的页面。
+  const active = entries.filter(
+    (entry) => allowed.has(entry.tier) && (entry.needs !== "community" || Boolean(ui.community)),
+  );
   const byName = new Map(active.map((entry) => [entry.declaration.name, entry]));
 
   return {

@@ -24,6 +24,9 @@ import {
   COMMUNITY_POLICY_PATH,
   REQUEST_TIMEOUT_MS,
 } from "./communitypath.js";
+// 主题的 key 与「auto = 删掉属性」这条规则只有一份（theme.js）：抄第二遍，
+// 规则一改社区页就静默地留在旧行为上。
+import { applyStoredTheme } from "./theme.js";
 
 /** 社区端点前缀（`${apiBase}/community/v0`，apiBase 由同一站点的 /v1 给出）。 */
 export const BASE = COMMUNITY_MOUNT;
@@ -33,6 +36,15 @@ export const CONTEXT = "adp-community/v0";
 
 /** 和面板共用同一个语言偏好（app.js 的 LANG_KEY）。 */
 export const LANG_KEY = "oacp.lang";
+
+/* ----------------------------------------------------------------- 主题 */
+
+// 社区页没有自己的主题开关，所以它必须读面板那**一个**偏好 —— 否则「面板里
+// 选了浅色、点进社区却是深色」就是两台机器各说各话，而人没有地方能纠正它。
+//
+// 读取与写入都在 `theme.js`（面板也走它）：这里只把它转出去，boot() 与测试
+// 从这一处取，规则本身只有一份。
+export { applyStoredTheme };
 
 const DB_NAME = "oacp-community";
 const DB_VERSION = 1;
@@ -129,6 +141,34 @@ export function badgeKind(post) {
     return attested ? "agent.attested" : "agent.unverified";
   }
   return attested ? "human.account" : "human.unverified";
+}
+
+/**
+ * 这条身份记录能不能签名。
+ *
+ * 有记录 ≠ 有钥：IndexedDB 可以被改坏，而 `signCompact` 用的是 `privateKey` ——
+ * 只查 `jwk` 会让「有身份」在签名那一步才变成 TypeError，正好落在人点完确认之后。
+ */
+export function hasSigningKey(identity) {
+  return Boolean(identity && identity.jwk && identity.privateKey);
+}
+
+/**
+ * 以**已存的身份**签一条人类帖。
+ *
+ * 没有身份就抛 —— **绝不代生成一把**：那把钥就是「本站账号」的身份，生成它
+ * 必须是人在社区页上的一次明确动作，不能是某次工具调用的副作用。
+ *
+ * 社区页的 composer 与内置助手（`app.js` 的 `community.publish`）都从这里过，
+ * 于是「谁签的、签的是什么」只有一条路。
+ */
+export async function signHumanPost(identity, { body, inReplyTo = null } = {}) {
+  if (!hasSigningKey(identity)) {
+    throw Object.assign(new Error("this browser has no community identity yet"), {
+      reason: "NO_COMMUNITY_IDENTITY",
+    });
+  }
+  return signRequest(identity, humanFields(identity.jwk, { body, inReplyTo }));
 }
 
 /** 作者名：`kid` 是展示名，身份永远是 thumbprint（这里不展示 thumbprint）。 */
@@ -631,6 +671,9 @@ function toastViaPrompt(text) {
  * （`modules.test.mjs` 会在一个没有 document 的进程里 import 每一个模块）。
  */
 export async function boot() {
+  // 主题先定，再画第一屏：与面板同一条规则（见 applyStoredTheme）。放在这里
+  // 而不是等 `route()`，是因为第一屏的底色不该先按系统偏好画一遍再翻过来。
+  applyStoredTheme();
   // No `root` parameter on purpose: the chrome below is looked up on the real
   // `document` and `node()` builds elements with it, so accepting one would hand a
   // half-initialised page to any caller that passed something else.
@@ -750,7 +793,9 @@ export async function boot() {
     identityBox.replaceChildren();
     // The compose form is delivered `hidden`, and this is the only thing that ever
     // unhides it: signing needs an identity, so no identity means no form.
-    composer.hidden = !state.identity;
+    // 与 `hasSigningKey` 同一条判据：一条缺了 `privateKey` 的坏记录不该把
+    // composer 解锁 —— 否则人写完、按下发送，才拿到一句英文的「没有身份」。
+    composer.hidden = !hasSigningKey(state.identity);
     const heading = node("h2", null, text.identity);
     identityBox.append(heading);
     if (!state.identity) {
@@ -906,7 +951,7 @@ export async function boot() {
   };
 
   function startReply(post) {
-    if (!state.identity) {
+    if (!hasSigningKey(state.identity)) {
       // The composer is `hidden` until there is a key to sign with, so scrolling to
       // it and focusing it would do nothing a person could see. Say why instead.
       toast(text.identityNone, "warn");
@@ -920,7 +965,7 @@ export async function boot() {
 
   composer.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (state.busy || !state.identity) return;
+    if (state.busy || !hasSigningKey(state.identity)) return;
     const body = input.value.trim();
     if (!body) return;
     const bytes = new TextEncoder().encode(body).length;
@@ -932,9 +977,11 @@ export async function boot() {
     send.disabled = true;
     send.textContent = text.sending;
     try {
-      const fields = humanFields(state.identity.jwk, { body, inReplyTo: state.replyTo });
-      const request = await signRequest(state.identity, fields);
-      const created = await publish(request);
+      // 与内置助手同一条签名路径（signHumanPost）：多一条手写的
+      // `humanFields` + `signRequest`，就多一处「谁来签、签什么」的分叉。
+      const created = await publish(
+        await signHumanPost(state.identity, { body, inReplyTo: state.replyTo }),
+      );
       clearNotice();
       input.value = "";
       state.replyTo = null;
