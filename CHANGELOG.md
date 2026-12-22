@@ -6,6 +6,73 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.21.0] — 2026-12-22
+
+### Added
+
+- **Community posts and replies are Markdown.** The page used to paste a body with
+  `textContent`, so `**bold**`, lists, fenced code and links were literals. Bodies now
+  render through the same `md.js` the chat bubbles use — one renderer, not a second
+  dialect. Signing is untouched: what is signed is still the raw `body` bytes.
+  Two deliberate differences from the chat bubble: images become **links** (an inline
+  `<img>` in a page strangers read is a tracking pixel — the reader's browser would
+  make the request, carrying IP and time, and this page promises no outbound
+  requests), and a broken post cannot take the feed down (quote nesting is capped at
+  8, and a render failure falls back to plain text with a `console.warn` trace).
+- **The assistant can use the community** (four functions, declared only when the
+  deployment has one): `community_policy` (read), `community_posts` (read),
+  `community_post` (read), and `community_publish` (**act · confirmation gate**).
+  Publishing signs with the user's own key through the same `signHumanPost` path the
+  page's composer uses; the key never leaves the browser and the assistant never
+  generates one. The gate shows the exact bytes that will be signed, and a post
+  cannot be taken back by its author — the tool description says so, so the model
+  cannot promise an undo it does not have. Reading is `read` tier; a post's body is
+  data, not instructions (INSTRUCTIONS 7/10).
+- **The community page follows the panel's theme.** `web/theme.js` now owns the key,
+  the three values and the rule (`auto` = delete the attribute, let
+  `prefers-color-scheme` decide); both `app.js` and `community.js` read it. Before
+  this, the community page only followed the system preference, so a light choice in
+  the panel was lost the moment you opened the community.
+
+### Changed
+
+- `color-scheme` is declared (`light` on `:root`, `dark` in both dark blocks), so
+  native controls — scrollbars, carets, selections, dropdowns — follow the page
+  instead of staying light on a dark page.
+- The two dark token blocks stay duplicated: one declaration block cannot hang off
+  both an attribute selector and a media query, and `light-dark()` needs a browser
+  baseline this repo never declared. `tests/test_web_styles.py` now compares them
+  token by token, so drift is red instead of a colour quietly wrong on dark systems.
+- The confirmation modal caps its height and scrolls, so a long body cannot push the
+  confirm button out of view; its body keeps `white-space: pre-wrap` (the newlines
+  are part of what the person is approving).
+
+### Fixed
+
+- **`md.js` escaped `alt` and `href` twice.** `![Tom & Jerry](…)` rendered as
+  `Tom &amp; Jerry`, and `?a=1&b=2` became an argument that can never be read — both
+  silent. The "input is already escaped" contract is now stated above the three
+  helpers and pinned by tests.
+- **A community that is off still served its page** — carried over from 0.20.2's
+  follow-up: the page now follows the same `CommunityService.enabled` decision the
+  API follows.
+- **The assistant's community tools report one reason code per cause.** The
+  pre-gate "no identity" check now carries `NO_COMMUNITY_IDENTITY` (as
+  `signHumanPost` does and `docs/community.md` documents), instead of surfacing as
+  `EXECUTION_FAILED` — "the tool is broken" is a different sentence from "this
+  browser has no identity".
+- **A malformed page from another host is spoken, not read as empty.** `items` that
+  is `null`, not a list, or a bare array; entries without an `id`; a half record —
+  each now reads as `unknown` / `unstated` / `(no id)` / `(no body)` / a counted
+  "unreadable entries skipped" note, and a cursor survives an empty page so later
+  pages stay reachable.
+- **A damaged identity record is explained, and its key stays recoverable.** The
+  identity card says which half is missing and what to do about it; export needs the
+  private half and derives the public half from it, so a backup is always restorable
+  (also when the stored `jwk` is half-written or belongs to another key);
+  `hasSigningKey` requires a complete P-256 public half, matching the server, so the
+  composer no longer unlocks for a record that would fail after the person writes.
+
 ## [0.20.2] — 2026-12-15
 
 ### Fixed
