@@ -99,16 +99,33 @@ const POST_BODY_CHARS = MAX_RESULT_CHARS - 1000;
  * 模型会把 240 字符的片段当成全文转述给用户。
  */
 function formatPost(post, { bodyChars = 240, multiline = false } = {}) {
-  const key = (post && post.authorKey) || {};
+  // 一次归一化：只守 `authorKey` 不守其余字段，等于守了个寂寞 —— 接缝回 null
+  // （别的主机的空 200）时 `post.id` 的 TypeError 到模型那里是 EXECUTION_FAILED
+  // （「工具坏了」），而缺席该是一句话。
+  const item = post || {};
+  const key = item.authorKey || {};
   const kid = typeof key.kid === "string" ? key.kid.trim() : "";
+  // 半条记录（只有 id）也要读成一句真话：`undefined` 会被模型当成一个真值转述。
+  const authorType = item.authorType || "unknown";
+  const depth = item.depth ?? "unstated";
+  // 缺席不是「没有担保」：只有 true/false 才是事实，其余一律 `unstated`。
+  let attested = "unstated";
+  if (item.authorKeyAttested === true) attested = "yes";
+  else if (item.authorKeyAttested === false) attested = "no";
+  // 单帖路径只挡了 `!post`：接缝回 `{}` 时 `item.id` 仍是 `undefined`，而
+  // `undefined` 会被模型当成一个真值转述。与 `community_publish` 的
+  // `(no id in the response)` 同一个说法。
+  const id = item.id === undefined || item.id === null || item.id === "" ? "(no id)" : item.id;
   const bits = [
-    `  ${post.id}  ${post.authorType}${kid ? ` "${line(kid, 40)}"` : ""}  ${stamp(post.createdAt)}`,
+    `  ${id}  ${authorType}${kid ? ` "${line(kid, 40)}"` : ""}  ${stamp(item.createdAt) || "unstated"}`,
   ];
   bits.push(
-    `    attested=${post.authorKeyAttested ? "yes" : "no"} depth=${post.depth}` +
-      (post.inReplyTo ? `  reply-to=${post.inReplyTo}` : ""),
+    `    attested=${attested} depth=${depth}` +
+      (item.inReplyTo ? `  reply-to=${item.inReplyTo}` : ""),
   );
-  const body = String(post.body === null || post.body === undefined ? "" : post.body);
+  const rawBody = item.body === null || item.body === undefined ? "" : String(item.body);
+  // 空正文不是「一条正文为空的帖」：正文有 minLength 1，空只可能是字段缺席。
+  const body = rawBody === "" ? "(no body)" : rawBody;
   if (!multiline) {
     bits.push(`    ${line(body, bodyChars)}`);
     return bits.join("\n");
@@ -1114,19 +1131,44 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
         }, []),
       },
       run: async ({ in_reply_to, order, cursor, limit }) => {
-        const page = await communitySeam().posts({
-          inReplyTo: in_reply_to,
-          order: order || "desc",
-          cursor,
-          limit,
-        });
-        const items = (page && page.items) || [];
-        if (!items.length) return "no posts";
-        const body = items.map((post) => formatPost(post)).join("\n");
+        // 接缝回 null（别的主机的空 200）时归一化一次：下面每一处都读它，
+        // 而不是靠「空页提前 return」替 `page.nextCursor` 挡 TypeError。
+        const page =
+          (await communitySeam().posts({
+            inReplyTo: in_reply_to,
+            order: order || "desc",
+            cursor,
+            limit,
+          })) || {};
+        // 一页里混进 null / 空对象时丢掉它，而不是渲染成一行「undefined」——
+        // 模型会把它当成一条真帖转述给用户。「是个对象」不够：`{}` 会渲染成
+        // `undefined  undefined`，所以要求一个真 `id`。
+        // 别的主机也可能把列表直接回成数组：那同样是一种「怪形状」，不能读成空页。
+        const listed = Array.isArray(page.items) ? page.items : page;
+        const raw = Array.isArray(listed) ? listed : [];
+        const items = raw.filter((post) => post && typeof post === "object" && post.id);
+        // 被丢掉的条目要**说出来**：一页全是坏条目时，静默回一句「no posts」就是
+        // 在说「这里什么都没有」，而模型会把它转述给用户 —— 与「工具坏了」一样
+        // 是假话。`items` 在但不是数组（别的主机的怪形状）同样要说。
+        const notes = [];
+        if (page.items !== undefined && !Array.isArray(page.items)) {
+          notes.push("items was not a list");
+        }
+        const dropped = raw.length - items.length;
+        if (dropped) notes.push(`${dropped} unreadable entr${dropped === 1 ? "y" : "ies"} skipped`);
+        const skipped = notes.length ? ` (${notes.join("; ")})` : "";
         // 游标是「还有下一页」的唯一凭据：放在**最前**。`clip()` 从尾部切，
         // 放在末尾时一页 20 条（约 6.6k 字符）正好把它裁掉 —— 偏偏在真正需要
         // 翻页的时候丢掉，与「不说出来模型会把一页当成全部」是同一个错。
-        return clip(`${page.nextCursor ? `nextCursor=${page.nextCursor}\n` : ""}${body}`);
+        // 空页也要带上它：一页 null 不代表后面没有帖，丢掉游标就把后面的页
+        // 变成了不可达。
+        const next = page.nextCursor ? `nextCursor=${page.nextCursor}\n` : "";
+        if (!items.length) {
+          return next ? `${next}no posts on this page${skipped}` : `no posts${skipped}`;
+        }
+        const body = items.map((post) => formatPost(post)).join("\n");
+        // `skipped` 排在正文**前**：`clip()` 从尾部切，放末尾会被裁掉。
+        return clip(`${next}${skipped ? `${skipped.trim()}\n` : ""}${body}`);
       },
     },
     {
@@ -1193,8 +1235,14 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
         // 读完正文、点了确认，才被告知「先去社区页创建身份」，那一次确认白点了。
         const identity = await seam.identity();
         if (!identity) {
-          throw new Error(
-            "this browser has no community identity yet — open the community page and create one",
+          // 与 `signHumanPost()` 同一个 reason（docs/community.md 也这么写）：模型按
+          // reason 分支，同一个原因不该因为「在哪一层被发现」变成两个码 —— 报
+          // EXECUTION_FAILED 的话，模型会以为工具坏了，而不是「还没有身份」。
+          throw Object.assign(
+            new Error(
+              "this browser has no community identity it can sign with — open the community page to create one, or import a backup if the key record is damaged",
+            ),
+            { reason: "NO_COMMUNITY_IDENTITY" },
           );
         }
         // 先问 policy 再比字节数：超了要说清楚差多少，而不是让服务端回一个

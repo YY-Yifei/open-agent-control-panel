@@ -150,7 +150,26 @@ export function badgeKind(post) {
  * 只查 `jwk` 会让「有身份」在签名那一步才变成 TypeError，正好落在人点完确认之后。
  */
 export function hasSigningKey(identity) {
-  return Boolean(identity && identity.jwk && identity.privateKey);
+  return Boolean(identity && identity.privateKey && hasPublicHalf(identity.jwk));
+}
+
+/**
+ * 公钥那一半是否完整。`hasSigningKey` 与 `importBackup` 共用这一条判据：
+ * 只查「`jwk` 在不在」会把一条缺 x/y 的坏记录当成健康 —— 人写完、按下发送，
+ * 才在服务端被拒。
+ */
+function hasPublicHalf(jwk) {
+  // 服务端从 `kty`/`crv` 推算法（`keys.py: algorithm_for`），缺了就是 400 ——
+  // 只查 x/y 会让 `{x, y}` 这种记录解锁 composer，人写完、按下发送才被拒。
+  return Boolean(
+    jwk &&
+      jwk.kty === "EC" &&
+      jwk.crv === "P-256" &&
+      typeof jwk.x === "string" &&
+      jwk.x !== "" &&
+      typeof jwk.y === "string" &&
+      jwk.y !== "",
+  );
 }
 
 /**
@@ -220,12 +239,30 @@ export async function signRequest(identity, fields) {
 /** 备份是「一条 JSON」，人能存、能搬、能读。私钥只进这个文件，不进网络。 */
 export async function exportBackup(identity) {
   const privateJwk = await crypto.subtle.exportKey("jwk", identity.privateKey);
+  // 与 `importBackup` 同一条判据：不是 P-256 的私钥导出来的文件，导入时会被拒。
+  // 在这里报错，人才知道「这次没存成」，而不是以为存好了。
+  if (privateJwk.kty !== "EC" || privateJwk.crv !== "P-256") {
+    throw new Error("this identity's private key is not a P-256 key");
+  }
+  // 公钥那一半可能已经丢了（记录被改坏）：EC 私钥 JWK 自带 x/y，从它补出来。
+  // 不补的话 `JSON.stringify` 会把 `undefined` 的 jwk 整个丢掉，导出的备份
+  // `importBackup` 会拒收（「does not carry a P-256 public key」）—— 而这是
+  // 唯一能把私钥救出来的路。
+  // 公钥那一半以**私钥导出的 x/y 为准**：记录里的 `jwk` 可能整个丢了、只写了一半，
+  // 也可能是另一把钥的（那样导出的备份会被 importBackup 以 "does not belong" 拒收）。
+  // 私钥 JWK 自带权威的 x/y，无条件从它取，就没有「导出一个用不了的备份」这条路。
+  const jwk = {
+    kty: privateJwk.kty,
+    crv: privateJwk.crv,
+    x: privateJwk.x,
+    y: privateJwk.y,
+  };
   return JSON.stringify(
     {
       v: 1,
       kind: BACKUP_KIND,
       kid: identity.kid || "",
-      jwk: identity.jwk,
+      jwk,
       privateJwk,
       createdAt: identity.createdAt || utcnow(),
     },
@@ -256,7 +293,7 @@ export async function importBackup(text) {
     true,
     ["sign"],
   );
-  if (!payload.jwk || typeof payload.jwk.x !== "string" || typeof payload.jwk.y !== "string") {
+  if (!hasPublicHalf(payload.jwk)) {
     throw new Error("the backup does not carry a P-256 public key");
   }
   const publicKey = await crypto.subtle.importKey(
@@ -452,6 +489,8 @@ const TEXT = {
     },
     identity: "我的身份",
     identityNone: "这台浏览器还没有身份。发帖要一把只属于你的密钥。",
+    identityNoKey: "这把钥的记录不完整，私钥那一半没了，导不出备份。导入备份，或者换一把钥。",
+    identityNoJwk: "这把钥的记录不完整，公钥那一半没了。先导出备份保住私钥，再导入备份或换一把钥。",
     namePlaceholder: "昵称（会写进签名，可以改）",
     create: "创建我的身份",
     creating: "正在生成密钥…",
@@ -514,6 +553,8 @@ const TEXT = {
     },
     identity: "My identity",
     identityNone: "This browser has no identity yet. Posting needs a key that is yours alone.",
+    identityNoKey: "This key record is incomplete — the private half is gone, so it cannot be exported. Import a backup, or replace the key.",
+    identityNoJwk: "This key record is incomplete — the public half is gone. Export a backup first to keep the private key, then import a backup or replace the key.",
     namePlaceholder: "Display name (goes into the signature, changeable)",
     create: "Create my identity",
     creating: "Generating a key…",
@@ -615,10 +656,13 @@ function renderPost(post, text, options) {
   const body = node("div", "post-body md");
   try {
     body.innerHTML = renderMarkdown(post.body, { images: "link" });
-  } catch {
+  } catch (error) {
     // 渲染器不该抛（引用深度已经封顶）。真抛了也不能让一条坏帖拖垮整个 feed：
     // renderPost 跑在渲染列表的 try 里，异常一冒出去光标就停在这一页 —— 重试
     // 还是同一条帖，后面的内容谁都读不到。退回纯文本，内容一个不丢。
+    // 但**要留痕**：静默吞掉的话，「渲染器坏了」看起来就像「这一页本来就用纯文本」，
+    // 一个回归会以设计的样子活很久。
+    console.warn("community: markdown render failed, falling back to plain text", error);
     body.classList.remove("md");
     body.classList.add("plain");
     body.textContent = post.body;
@@ -787,6 +831,11 @@ export async function boot() {
   }
 
   /* -- 身份 -- */
+  // 记录坏掉时缺的是哪一半，决定人该做什么：私钥没了就导不出备份，公钥没了
+  // 则要先导出保住私钥。一句话盖两种状态，就会指向一个页面上不存在的按钮。
+  const noKeyText = (identity) =>
+    identity && identity.privateKey ? text.identityNoJwk : text.identityNoKey;
+
   const renderIdentity = () => {
     // 读屏器念的区域名也必须跟着语言走：静态 `aria-label` 会让英文用户听到中文。
     identityBox.setAttribute("aria-label", text.identity);
@@ -795,7 +844,8 @@ export async function boot() {
     // unhides it: signing needs an identity, so no identity means no form.
     // 与 `hasSigningKey` 同一条判据：一条缺了 `privateKey` 的坏记录不该把
     // composer 解锁 —— 否则人写完、按下发送，才拿到一句英文的「没有身份」。
-    composer.hidden = !hasSigningKey(state.identity);
+    const canSign = hasSigningKey(state.identity);
+    composer.hidden = !canSign;
     const heading = node("h2", null, text.identity);
     identityBox.append(heading);
     if (!state.identity) {
@@ -827,32 +877,43 @@ export async function boot() {
       return;
     }
 
+    // 有记录但签不了（jwk 在、privateKey 没了）：composer 已经藏起来，身份卡却
+    // 照常渲染 —— 不说一句的话，人只看到「发帖框不见了」，而恢复的路（导入备份 /
+    // 换一把钥）就在下面，却没有任何东西指向它。
+    if (!canSign) identityBox.append(node("p", "muted", noKeyText(state.identity)));
+
     const name = node("strong", null, state.identity.kid || "—");
     const row = node("div", "row");
     row.append(name);
 
-    const exportButton = node("button", "link", text.exportBackup);
-    exportButton.type = "button";
-    exportButton.addEventListener("click", async () => {
-      // `exportKey` rejects for a non-extractable key; without a catch this click
-      // would fail as an unhandled rejection and the person would see nothing at all.
-      const backup = await exportBackup(state.identity).catch((error) => {
-        showError(error);
-        return null;
+    // 导出只需要**私钥那一半**：`exportBackup` 会 `exportKey("jwk", undefined)`，
+    // 抛出的 TypeError 被 showError 原样印给人看。所以判据是 `privateKey`，不是
+    // `canSign` —— 一条丢了 `jwk` 的记录仍然握着「别处再也找不回来」的那个值，
+    // 把它藏起来等于逼人用「换一把钥」销毁它。
+    if (state.identity.privateKey) {
+      const exportButton = node("button", "link", text.exportBackup);
+      exportButton.type = "button";
+      exportButton.addEventListener("click", async () => {
+        // `exportKey` rejects for a non-extractable key; without a catch this click
+        // would fail as an unhandled rejection and the person would see nothing at all.
+        const backup = await exportBackup(state.identity).catch((error) => {
+          showError(error);
+          return null;
+        });
+        if (!backup) return;
+        const blob = new Blob([backup], { type: "application/json" });
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = `community-identity-${state.identity.kid || "me"}.json`;
+        // A detached anchor's click() is honoured by most browsers and not by all,
+        // and this is the one action that protects a key nothing else can recover.
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 2000);
       });
-      if (!backup) return;
-      const blob = new Blob([backup], { type: "application/json" });
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
-      link.download = `community-identity-${state.identity.kid || "me"}.json`;
-      // A detached anchor's click() is honoured by most browsers and not by all,
-      // and this is the one action that protects a key nothing else can recover.
-      document.body.append(link);
-      link.click();
-      link.remove();
-      setTimeout(() => URL.revokeObjectURL(link.href), 2000);
-    });
-    row.append(exportButton);
+      row.append(exportButton);
+    }
 
     const importLabel = node("label", "link", text.importBackup);
     const importInput = document.createElement("input");
@@ -953,8 +1014,9 @@ export async function boot() {
   function startReply(post) {
     if (!hasSigningKey(state.identity)) {
       // The composer is `hidden` until there is a key to sign with, so scrolling to
-      // it and focusing it would do nothing a person could see. Say why instead.
-      toast(text.identityNone, "warn");
+      // it and focusing it would do nothing a person could see. Say why instead —
+      // and say the *right* why: a damaged record is not "no identity".
+      toast(state.identity ? noKeyText(state.identity) : text.identityNone, "warn");
       return;
     }
     state.replyTo = post.id;

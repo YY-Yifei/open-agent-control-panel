@@ -1193,7 +1193,192 @@ test("community_publish says there is no identity before the gate, not after", a
     deadlineMs: 5000,
   });
   assert.equal(result.status, "error");
+  // 同一个原因只有一个码：`signHumanPost` 报 NO_COMMUNITY_IDENTITY，这道前置检查
+  // 也必须报它 —— 否则模型按 reason 分支时会以为「工具坏了」。
+  assert.equal(result.reason, "NO_COMMUNITY_IDENTITY");
   assert.match(result.parts[0].text, /no community identity/);
   assert.ok(!calls.some((call) => call.confirm), "没有身份时不该弹确认门");
   assert.ok(!calls.some((call) => call.community === "publish"));
+});
+
+test("a seam that answers null reads as an empty feed, not as a broken tool", async () => {
+  // 别的主机的空 200 会变成 `null`：`page.items` 的 TypeError 到模型那里是
+  // EXECUTION_FAILED（「工具坏了」），而「这里没有帖」是一句话。
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => null,
+      post: async (id) => samplePost({ id }),
+      identity: async () => ({ kid: "Alice" }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "community_posts",
+    arguments: {},
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.equal(result.parts[0].text, "no posts");
+});
+
+test("an empty page still carries its cursor, so later pages stay reachable", async () => {
+  // 一页 null 不代表后面没有帖：丢掉游标就把后面的页变成了不可达，而模型会
+  // 把「这一页是空的」当成「社区是空的」。
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [], nextCursor: "cur_2" }),
+      post: async (id) => samplePost({ id }),
+      identity: async () => ({ kid: "Alice" }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "community_posts",
+    arguments: {},
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /^nextCursor=cur_2\n/);
+});
+
+test("community_posts drops a null item instead of rendering it as a post", async () => {
+  // 接缝回 null（别的主机的空 200）时，`formatPost` 读 `post.id` 曾是 TypeError →
+  // EXECUTION_FAILED（「工具坏了」）。一页里混进 null 也不该变成一行「undefined」。
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [null, samplePost({ id: "p_2" })], nextCursor: null }),
+      post: async (id) => samplePost({ id }),
+      identity: async () => ({ kid: "Alice" }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "community_posts",
+    arguments: {},
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /p_2/);
+  assert.doesNotMatch(result.parts[0].text, /undefined/);
+  // 丢掉的条目要**说出来**：静默回一句「no posts」就是在说这里什么都没有。
+  assert.match(result.parts[0].text, /\(1 unreadable entry skipped\)/);
+});
+
+test("community_post says (no id) when the seam answers an object without an id", async () => {
+  // 单帖路径只挡了 `!post`：接缝回 `{}` 时 `item.id` 曾是 `undefined`，而
+  // `undefined` 会被模型当成一个真值转述。
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [], nextCursor: null }),
+      post: async () => ({}),
+      identity: async () => ({ kid: "Alice" }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "community_post",
+    arguments: { id: "p_1" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /\(no id\)/);
+  assert.doesNotMatch(result.parts[0].text, /undefined/);
+});
+
+test("a half record reads as unknown/unstated, never as undefined", async () => {
+  // 只有 id 的条目是这次归一化要防的那种「半条记录」：缺席的字段必须读成
+  // `unknown` / `unstated`，而不是一个会被模型当成真值转述的 `undefined`。
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [{ id: "p_9" }], nextCursor: null }),
+      post: async (id) => samplePost({ id }),
+      identity: async () => ({ kid: "Alice" }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "community_posts",
+    arguments: {},
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /p_9  unknown/);
+  assert.match(result.parts[0].text, /attested=unstated depth=unstated/);
+  assert.doesNotMatch(result.parts[0].text, /undefined/);
+});
+
+test("an explicit false attestation still reads as no, not unstated", async () => {
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [samplePost({ authorKeyAttested: false })], nextCursor: null }),
+      post: async (id) => samplePost({ id }),
+      identity: async () => ({ kid: "Alice" }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "community_posts",
+    arguments: {},
+    deadlineMs: 5000,
+  });
+  assert.match(result.parts[0].text, /attested=no depth=0/);
+  assert.doesNotMatch(result.parts[0].text, /attested=unstated/);
+});
+
+test("a page whose items is not a list says so, and keeps its cursor", async () => {
+  // `items` 在但不是数组（别的主机的怪形状）：静默当成 0 条就是「这里什么都没有」。
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: "oops", nextCursor: "cur_1" }),
+      post: async (id) => samplePost({ id }),
+      identity: async () => ({ kid: "Alice" }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "community_posts",
+    arguments: {},
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /^nextCursor=cur_1\n/);
+  assert.match(result.parts[0].text, /\(items was not a list\)/);
+});
+
+test("a page of unreadable entries says so, and keeps its cursor", async () => {
+  // 一页全是坏条目时，既不能说「这里什么都没有」，也不能把游标丢掉 ——
+  // 那会把后面的页变成不可达。
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [null, {}], nextCursor: "cur_9" }),
+      post: async (id) => samplePost({ id }),
+      identity: async () => ({ kid: "Alice" }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "community_posts",
+    arguments: {},
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /^nextCursor=cur_9\n/);
+  assert.match(result.parts[0].text, /no posts on this page/);
+  assert.match(result.parts[0].text, /\(2 unreadable entries skipped\)/);
 });

@@ -31,6 +31,7 @@ const {
   b64urlDecode,
   exportBackup,
   generateIdentity,
+  hasSigningKey,
   humanFields,
   importBackup,
   postName,
@@ -227,6 +228,35 @@ test("a backup restores the same identity, and a forgery does not", async () => 
   const forged = JSON.parse(backup);
   forged.jwk = other.jwk;
   await assert.rejects(() => importBackup(JSON.stringify(forged)), /does not belong/);
+});
+
+test("a record that lost its public half still exports a restorable backup", async () => {
+  // 记录被改坏（jwk 没了、私钥还在）时，导出是唯一能把私钥救出来的路：
+  // 备份里必须带着公钥那一半，否则 importBackup 会拒收。
+  const identity = await generateIdentity("damaged");
+  const backup = await exportBackup({ ...identity, jwk: undefined });
+  const restored = await importBackup(backup);
+  assert.deepEqual(restored.jwk, identity.jwk);
+  assert.equal(restored.kid, "damaged");
+});
+
+test("hasSigningKey needs both halves, and a complete public half", async () => {
+  // 只查「`jwk` 在不在」会把一条缺 x/y 的坏记录当成健康：composer 解锁、人写完、
+  // 按下发送，才在服务端被拒。判据与 importBackup 共用 `hasPublicHalf`。
+  const identity = await generateIdentity("both");
+  assert.equal(hasSigningKey(identity), true);
+  assert.equal(hasSigningKey({ ...identity, privateKey: undefined }), false);
+  assert.equal(hasSigningKey({ ...identity, jwk: undefined }), false);
+  assert.equal(hasSigningKey({ ...identity, jwk: { kty: "EC", crv: "P-256" } }), false);
+});
+
+test("a half-written public key still exports a restorable backup", async () => {
+  // `jwk` 在但缺 x/y 也是坏记录：只看「有没有」会让它一路通过，导出的备份
+  // 仍被 importBackup 拒收 —— 而且点下去看着是成功的。
+  const identity = await generateIdentity("half");
+  const backup = await exportBackup({ ...identity, jwk: { kty: "EC", crv: "P-256" } });
+  const restored = await importBackup(backup);
+  assert.deepEqual(restored.jwk, identity.jwk);
 });
 
 /* ---------------------------------------------------------------- 主题 */
