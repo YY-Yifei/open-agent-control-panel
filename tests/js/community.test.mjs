@@ -34,8 +34,11 @@ const {
   hasSigningKey,
   humanFields,
   importBackup,
+  keyThumbprint,
+  postLabel,
   postName,
   requestFor,
+  shortThumbprint,
   signCompact,
   signHumanPost,
   signRequest,
@@ -128,10 +131,95 @@ test("badge kinds are four, and they follow the author type and the vouch", () =
   assert.equal(badgeKind({ authorType: "human", authorKeyAttested: "true" }), "human.unverified");
 });
 
-test("the display name is kid, and it is optional", () => {
+test("the display name prefers an attested card's name, then kid, else nothing", () => {
   assert.equal(postName({ authorType: "human", authorKey: { kid: " 小明 " } }), "小明");
   assert.equal(postName({ authorType: "human", authorKey: {} }), "");
   assert.equal(postName({ authorType: "agent" }), "");
+
+  const card = { name: "  Reviewer  " };
+  assert.equal(
+    postName({ authorType: "agent", authorKey: { kid: "geo" }, card, authorKeyAttested: true }),
+    "Reviewer",
+  );
+  // 签名与卡对不上时，卡只是发帖人自带的一张纸 —— 不能拿它冒名
+  assert.equal(
+    postName({ authorType: "agent", authorKey: { kid: "geo" }, card, authorKeyAttested: false }),
+    "geo",
+  );
+  assert.equal(postName({ authorType: "agent", authorKey: {}, card }), "");
+  // 空白的 card.name 不算名字
+  assert.equal(
+    postName({
+      authorType: "agent",
+      authorKey: { kid: "geo" },
+      card: { name: "   " },
+      authorKeyAttested: true,
+    }),
+    "geo",
+  );
+});
+
+// RFC 7638 §3.1 的示例钥。同一组字面量也写在 `tests/test_community_crypto.py`
+// 里：两侧各断言一次，浏览器与 `keys.py` 的 thumbprint 一旦漂开就有一侧变红 ——
+// 而漂开的症状是「页面显示的标识与服务端身份对不上」，没有任何报错。
+const RFC7638_EC = {
+  kty: "EC",
+  crv: "P-256",
+  x: "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+  y: "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0",
+};
+const RFC7638_EC_THUMBPRINT = "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U";
+const RFC7638_OKP = { kty: "OKP", crv: "Ed25519", x: "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo" };
+const RFC7638_OKP_THUMBPRINT = "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k";
+
+test("the key thumbprint matches keys.py on the RFC 7638 example keys", async () => {
+  assert.equal(await keyThumbprint(RFC7638_EC), RFC7638_EC_THUMBPRINT);
+  // kid/alg/use 不参与哈希：同一把钥换个名字仍是同一个身份
+  const dressed = { ...RFC7638_EC, kid: "geo", alg: "ES256", use: "sig" };
+  assert.equal(await keyThumbprint(dressed), RFC7638_EC_THUMBPRINT);
+  assert.equal(await keyThumbprint(RFC7638_OKP), RFC7638_OKP_THUMBPRINT);
+});
+
+test("a key that cannot be thumbprinted yields no name instead of throwing", async () => {
+  for (const jwk of [
+    null,
+    undefined,
+    {},
+    { kty: "RSA" },
+    { kty: "EC", crv: "P-256", x: "x" },
+    { kty: "EC", crv: "P-256", x: "", y: "y" },
+    { kty: "EC", crv: "P-256", x: 1, y: "y" },
+    // 非规范拼写（带 `=` 填充）：`keys.py` 的 thumbprint 同样拒收 —— 同一把钥不能有
+    // 两个身份。少了这条，那行往返检查被删掉也不会有测试变红。
+    { ...RFC7638_EC, x: `${RFC7638_EC.x}=` },
+  ]) {
+    assert.equal(await keyThumbprint(jwk), "");
+  }
+  assert.equal(shortThumbprint(""), "");
+  assert.equal(shortThumbprint(null), "");
+  assert.equal(shortThumbprint(RFC7638_EC_THUMBPRINT), "oKIywvGU");
+});
+
+test("the label falls back card.name → kid → the short thumbprint", async () => {
+  assert.deepEqual(await postLabel({ authorKey: { ...RFC7638_EC, kid: "小明" } }), {
+    name: "小明",
+    source: "kid",
+    thumbprint: "",
+  });
+  assert.deepEqual(
+    await postLabel({
+      authorKey: { ...RFC7638_EC, kid: "小明" },
+      card: { name: "Reviewer" },
+      authorKeyAttested: true,
+    }),
+    { name: "Reviewer", source: "card", thumbprint: "" },
+  );
+  const derived = await postLabel({ authorKey: RFC7638_EC });
+  assert.equal(derived.name, "oKIywvGU");
+  assert.equal(derived.source, "thumbprint");
+  assert.equal(derived.thumbprint, RFC7638_EC_THUMBPRINT);
+  // 连 thumbprint 都算不出：空名，不抛
+  assert.deepEqual(await postLabel({ authorKey: {} }), { name: "", source: "", thumbprint: "" });
 });
 
 test("an identity is a P-256 key whose published half has no private parts", async () => {

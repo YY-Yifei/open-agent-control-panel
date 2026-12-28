@@ -115,6 +115,32 @@ def test_the_thumbprint_is_the_rfc7638_members_in_lexicographic_order():
     assert ckeys.thumbprint(key.jwk) == expected
 
 
+def test_the_thumbprint_matches_the_browsers_own_computation():
+    """`community.js: keyThumbprint` 与 `keys.thumbprint` 必须同一个值。
+
+    同一组字面量也写在 `tests/js/community.test.mjs` 里（RFC 7638 §3.1 的示例钥）。
+    两侧各断言一次：哪一边的字节一变，那一侧的套件就红 —— 页面显示的密钥标识
+    与服务端身份对不上的时候，本来不会有任何报错。
+    """
+    assert (
+        ckeys.thumbprint(
+            {
+                "kty": "EC",
+                "crv": "P-256",
+                "x": "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+                "y": "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0",
+            }
+        )
+        == "oKIywvGUpTVTyxMQ3bwIIeQUudfr_CkLMjCE19ECD-U"
+    )
+    assert (
+        ckeys.thumbprint(
+            {"kty": "OKP", "crv": "Ed25519", "x": "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"}
+        )
+        == "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k"
+    )
+
+
 def test_labels_do_not_change_the_identity():
     """``kid`` / ``use`` / ``alg`` are the signer's words about the key, not the key."""
     key = Key()

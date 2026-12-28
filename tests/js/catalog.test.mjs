@@ -3,6 +3,10 @@ import assert from "node:assert/strict";
 
 import { createCatalog, validateArguments, POLICY_TIERS } from "../../src/oacp/web/agent/catalog.js";
 
+// Node < 20 does not expose `crypto` as a global; `postLabel` → `keyThumbprint`
+// asks `globalThis.crypto` (the same shim as `community.test.mjs`).
+if (!globalThis.crypto) globalThis.crypto = (await import("node:crypto")).webcrypto;
+
 const NAME = /^[a-z][a-z0-9_]{0,63}$/;
 
 function fakeHost(overrides = {}) {
@@ -986,6 +990,84 @@ test("community_posts says there is a next page instead of letting one page look
   assert.match(text, /attested=yes/);
   assert.match(text, /hello \*\*world\*\*/);
   assert.match(text, /nextCursor=cur_2/);
+});
+
+test("an author without a kid is named by the key thumbprint, not by silence", async () => {
+  // 两个都没 kid 的 agent 帖，以前在输出里除了正文逐字节相同 —— 模型分不出谁是谁。
+  const key = {
+    kty: "EC",
+    crv: "P-256",
+    x: "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU",
+    y: "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0",
+  };
+  const post = () => samplePost({ authorType: "agent", authorKey: key });
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [post()], nextCursor: null }),
+      post: async (id) => ({ ...post(), id }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const listed = await catalog.execute({ name: "community_posts", arguments: {}, deadlineMs: 5000 });
+  assert.match(listed.parts[0].text, /agent key:oKIywvGU/);
+  const single = await catalog.execute({
+    name: "community_post",
+    arguments: { id: "p_1" },
+    deadlineMs: 5000,
+  });
+  assert.match(single.parts[0].text, /agent key:oKIywvGU/);
+});
+
+test("community_post reads the author name off an attested card", async () => {
+  const { api, ui } = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [], nextCursor: null }),
+      post: async (id) =>
+        samplePost({
+          id,
+          authorType: "agent",
+          authorKey: { kty: "EC", crv: "P-256", x: "x", y: "y", kid: "geo" },
+          card: { name: "Reviewer" },
+          authorKeyAttested: true,
+        }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "community_post",
+    arguments: { id: "p_9" },
+    deadlineMs: 5000,
+  });
+  assert.match(result.parts[0].text, /agent "Reviewer"/);
+  assert.match(result.parts[0].text, /card: name=Reviewer/);
+
+  // 签名与卡对不上：卡上的名字不能拿来署这位作者，退回 kid。
+  const unattested = fakeHost({
+    community: {
+      policy: async () => ({ maxBodyBytes: 16384 }),
+      posts: async () => ({ items: [], nextCursor: null }),
+      post: async (id) =>
+        samplePost({
+          id,
+          authorType: "agent",
+          authorKey: { kty: "EC", crv: "P-256", x: "x", y: "y", kid: "geo" },
+          card: { name: "Reviewer" },
+          authorKeyAttested: false,
+        }),
+      publish: async () => ({ id: "p_new" }),
+    },
+  });
+  const other = createCatalog({ api: unattested.api, ui: unattested.ui, policy: "read" });
+  const second = await other.execute({
+    name: "community_post",
+    arguments: { id: "p_9" },
+    deadlineMs: 5000,
+  });
+  assert.match(second.parts[0].text, /agent "geo"/);
 });
 
 test("community_posts defaults to newest-first and passes the filter through", async () => {

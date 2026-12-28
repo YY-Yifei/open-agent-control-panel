@@ -27,6 +27,10 @@ import { FIELDS, SOUND_DEFAULT, SOUND_NAMES, VOLUME } from "../notify.js";
 // 主题的三个取值只有一份（theme.js）：schema 的 enum 与页面写入的归一化各写一份，
 // 迟早出现「schema 收 auto、页面不认」这种只有模型会撞上的错位。
 import { THEME_HINTS, THEME_VALUES } from "../theme.js";
+// 作者展示名的派生规则只有一份（author.js：card.name → kid → thumbprint 前 8 位）：
+// 面板里给人看的名字与这里给模型读的名字必须是同一个，否则「帖子上写着谁」有两个答案。
+// 它住在不依赖社区页的小模块里：助手抽屉不该为了一个名字把整页社区模块都拉进来。
+import { postLabel } from "../author.js";
 
 /** Result text larger than this is cut before it reaches the model. */
 export const MAX_RESULT_CHARS = 4000;
@@ -88,23 +92,39 @@ function formatTask(item) {
 const POST_BODY_CHARS = MAX_RESULT_CHARS - 1000;
 
 /**
+ * 帖头里的作者写法（`author` 是 `postLabel()` 的结果，两个调用点都传）。
+ *
+ *   · 卡上的 name / kid：加引号 —— 那是发帖人自报的展示名；
+ *   · thumbprint 短码：写成 `key:xxxxxxxx` —— 它是从密钥算出来的标识、不是名字；
+ *     不加这个前缀，模型会把它当成昵称转述给用户。
+ */
+function authorLabel(author) {
+  if (!author || !author.name) return "";
+  return author.source === "thumbprint"
+    ? ` key:${line(author.name, 40)}`
+    : ` "${line(author.name, 40)}"`;
+}
+
+/**
  * 一条社区帖的摘要。
  *
- * 只给**事实**（作者类型、kid、是否被本站担保、深度、正文），不给徽章文案：
+ * 只给**事实**（作者类型、作者名、是否被本站担保、深度、正文），不给徽章文案：
  * 徽章的四种说法是给人看的（`community.js` 的 `badgeKind`），模型要的是能判断的
  * 字段。正文是别人写的话 —— 截断在这里，模型读到的就是截断后的。
+ *
+ * 作者名与页面同一条派生规则（`postLabel`：card.name → kid → thumbprint 前 8 位），
+ * 由调用方先把异步的 thumbprint 算好传进来 —— 没有它，一个没 kid 的 agent 帖在
+ * 输出里根本不带名字，模型分不出谁是谁。
  *
  * `multiline` 是单帖视图用的：正文按原样给（换行是内容的一部分，列表里才压成
  * 一行），预算也放到 `POST_BODY_CHARS` —— 否则「读一条帖的全文」这个描述是假的，
  * 模型会把 240 字符的片段当成全文转述给用户。
  */
-function formatPost(post, { bodyChars = 240, multiline = false } = {}) {
+function formatPost(post, { bodyChars = 240, multiline = false, author = null } = {}) {
   // 一次归一化：只守 `authorKey` 不守其余字段，等于守了个寂寞 —— 接缝回 null
   // （别的主机的空 200）时 `post.id` 的 TypeError 到模型那里是 EXECUTION_FAILED
   // （「工具坏了」），而缺席该是一句话。
   const item = post || {};
-  const key = item.authorKey || {};
-  const kid = typeof key.kid === "string" ? key.kid.trim() : "";
   // 半条记录（只有 id）也要读成一句真话：`undefined` 会被模型当成一个真值转述。
   const authorType = item.authorType || "unknown";
   const depth = item.depth ?? "unstated";
@@ -117,7 +137,7 @@ function formatPost(post, { bodyChars = 240, multiline = false } = {}) {
   // `(no id in the response)` 同一个说法。
   const id = item.id === undefined || item.id === null || item.id === "" ? "(no id)" : item.id;
   const bits = [
-    `  ${id}  ${authorType}${kid ? ` "${line(kid, 40)}"` : ""}  ${stamp(item.createdAt) || "unstated"}`,
+    `  ${id}  ${authorType}${authorLabel(author)}  ${stamp(item.createdAt) || "unstated"}`,
   ];
   bits.push(
     `    attested=${attested} depth=${depth}` +
@@ -1100,7 +1120,7 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
       declaration: {
         name: "community_posts",
         description:
-          "列社区里的帖：不给 in_reply_to 就是时间线（所有层级），给了就只看那条帖的直接回复。用户问「社区里有什么」「这条帖有人回吗」时用它。",
+          "列社区里的帖：不给 in_reply_to 就是时间线（所有层级），给了就只看那条帖的直接回复。每条带作者名：签名与卡一致时的卡上 name → 密钥 kid → 密钥 thumbprint 前 8 位（输出写成 key:xxxxxxxx）。用户问「社区里有什么」「这条帖有人回吗」时用它。",
         timeoutMs: 15000,
         parameters: object({
           in_reply_to: {
@@ -1166,7 +1186,11 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
         if (!items.length) {
           return next ? `${next}no posts on this page${skipped}` : `no posts${skipped}`;
         }
-        const body = items.map((post) => formatPost(post)).join("\n");
+        // 作者名与页面同一条派生规则；异步的 thumbprint 先算好再排版。
+        const authors = await Promise.all(items.map((post) => postLabel(post)));
+        const body = items
+          .map((post, index) => formatPost(post, { author: authors[index] }))
+          .join("\n");
         // `skipped` 排在正文**前**：`clip()` 从尾部切，放末尾会被裁掉。
         return clip(`${next}${skipped ? `${skipped.trim()}\n` : ""}${body}`);
       },
@@ -1178,7 +1202,7 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
       declaration: {
         name: "community_post",
         description:
-          "读一条帖的正文（过长时截断并注明还差多少字符），含它内联的作者卡。用户给了帖 id、或要看清某条帖到底写了什么时用它。",
+          "读一条帖的正文（过长时截断并注明还差多少字符），含它内联的作者卡。作者名规则同 community_posts：卡上 name（签名与卡一致时）→ kid → 密钥 thumbprint 前 8 位（写成 key:xxxxxxxx）。用户给了帖 id、或要看清某条帖到底写了什么时用它。",
         timeoutMs: 15000,
         parameters: object({ id: { type: "string", minLength: 1, maxLength: 120 } }, ["id"]),
       },
@@ -1189,8 +1213,9 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
         // 与「这条帖不在」是两件要说得很不一样的事。
         if (!post) throw new Error(`no post with id ${id}`);
         const card = post.card && typeof post.card === "object" ? post.card : null;
+        const author = await postLabel(post);
         // 单帖要的是全文：正文预算放到结果预算这一级，换行也留着。
-        const lines = [formatPost(post, { bodyChars: POST_BODY_CHARS, multiline: true })];
+        const lines = [formatPost(post, { bodyChars: POST_BODY_CHARS, multiline: true, author })];
         if (card) {
           lines.push(`  card: name=${line(card.name, 60)}`);
           if (card.description) lines.push(`    ${line(card.description, 240)}`);

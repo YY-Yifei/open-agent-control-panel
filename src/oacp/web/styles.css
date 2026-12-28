@@ -1659,6 +1659,12 @@ body.resizing {
   font-weight: 600;
 }
 
+/* 密钥指纹短码（没有卡上 name、也没有 kid 时的兜底）：等宽字，与自报的昵称一眼可分。 */
+.post-name-derived {
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
 /* 正文是 Markdown（`.post-body.md`，块级样式全在 `.md` 那一组里）。这里**不能**
    留 `white-space: pre-wrap`：本条在文件里排在 `.md` 之后，同优先级会把
    `.md { white-space: normal }` 压回去 —— 渲染出的块之间于是多出一截空白，

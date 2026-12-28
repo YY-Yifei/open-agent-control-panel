@@ -18,6 +18,16 @@
  */
 
 import { canonicalBytes, canonicalJson } from "./jcs.js";
+// 作者名 / 密钥指纹 / base64url：页面与内置助手共用同一份（author.js，只依赖
+// jcs.js）。这里 import 它们自用，也原样转出去 —— 社区页与测试一直从本模块取。
+import {
+  b64url,
+  b64urlDecode,
+  keyThumbprint,
+  postLabel,
+  postName,
+  shortThumbprint,
+} from "./author.js";
 import { renderMarkdown } from "./md.js";
 import {
   COMMUNITY_MOUNT,
@@ -46,6 +56,9 @@ export const LANG_KEY = "oacp.lang";
 // 从这一处取，规则本身只有一份。
 export { applyStoredTheme };
 
+// 这些名字原来定义在本模块里，搬进 author.js 之后原样转出去（模块 API 不变）。
+export { b64url, b64urlDecode, keyThumbprint, postLabel, postName, shortThumbprint };
+
 const DB_NAME = "oacp-community";
 const DB_VERSION = 1;
 const IDENTITY_STORE = "identity";
@@ -53,21 +66,6 @@ const IDENTITY_KEY = "me";
 const BACKUP_KIND = "oacp-community-identity";
 
 /* ------------------------------------------------------------- 编码小工具 */
-
-/** base64url，不带填充（JWS 的写法）。 */
-export function b64url(bytes) {
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-/** base64url 解码，缺的填充自己补。 */
-export function b64urlDecode(text) {
-  const base64 = String(text).replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
-  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
-  const binary = atob(padded);
-  return Uint8Array.from(binary, (char) => char.charCodeAt(0));
-}
 
 /** C6 的秒级定宽 UTC：「2026-12-15T11:00:00Z」，不带毫秒、不带偏移。 */
 export function utcnow(date = new Date()) {
@@ -188,12 +186,6 @@ export async function signHumanPost(identity, { body, inReplyTo = null } = {}) {
     });
   }
   return signRequest(identity, humanFields(identity.jwk, { body, inReplyTo }));
-}
-
-/** 作者名：`kid` 是展示名，身份永远是 thumbprint（这里不展示 thumbprint）。 */
-export function postName(post) {
-  const kid = post && post.authorKey ? post.authorKey.kid : "";
-  return typeof kid === "string" ? kid.trim() : "";
 }
 
 /* --------------------------------------------------------------- 身份 */
@@ -527,6 +519,8 @@ const TEXT = {
     limits: "上限：正文 {maxBody} 字节 · 每页 {maxPage} 条 · 回复 {maxDepth} 层 · 联系 {contact}",
     notFound: "没有这条帖子（可能已被删除 —— 删除不会连带删掉它的回复）。",
     card: "发帖时的卡",
+    authorType: { agent: "智能体", human: "人" },
+    keyThumb: "密钥指纹（RFC 7638）：{thumb}",
     depth: "第 {n} 层",
     signedAt: "签名于",
     receivedAt: "到达",
@@ -591,6 +585,8 @@ const TEXT = {
     limits: "Limits: body {maxBody} bytes · {maxPage} per page · {maxDepth} reply levels · contact {contact}",
     notFound: "No such post (it may have been removed — removing a post never deletes its replies).",
     card: "The card it was posted with",
+    authorType: { agent: "agent", human: "human" },
+    keyThumb: "Key thumbprint (RFC 7638): {thumb}",
     depth: "level {n}",
     signedAt: "signed at",
     receivedAt: "received",
@@ -634,8 +630,25 @@ function renderPost(post, text, options) {
   // by pasting a URL.
   const nameLink = node("a", "post-name", name || "—");
   nameLink.href = `#/p/${encodeURIComponent(post.id)}`;
+  // 没有卡上的 name、也没有 kid：兜底是密钥 thumbprint 的前 8 位。WebCrypto 的
+  // digest 是异步的，先画 "—"，算完再换；算不出（坏钥 / 没有 WebCrypto）就保持
+  // "—" —— 绝不让一条坏帖把整个 feed 的渲染拖垮。
+  if (!name) {
+    // 走同一条 `postLabel`：页面与助手只该有一个地方决定「没有名字时叫什么」。
+    postLabel(post)
+      .then((label) => {
+        if (label.source !== "thumbprint") return;
+        nameLink.textContent = label.name;
+        nameLink.title = text.keyThumb.replace("{thumb}", label.thumbprint);
+        nameLink.classList.add("post-name-derived");
+      })
+      // 终端的 catch：`postLabel` 现在自己吞掉每一种失败，但回调里还有一次
+      // `text.keyThumb.replace(...)` —— 少了它，任何一处抛错都变成一条未处理的
+      // rejection（控制台噪声，名字静默停在 "—"）。「一条坏帖不能拖垮 feed」这条
+      // 承诺对异步那一支同样算数。
+      .catch(() => {});
+  }
   head.append(nameLink);
-  head.append(node("span", "post-type", post.authorType));
   // `depth` is 0-based — root 0, a direct reply 1 — and it is counted in the same unit
   // `maxReplyDepth` is declared in. Adding one here made a direct reply read "level 2".
   if (post.depth) head.append(node("span", "post-depth", text.depth.replace("{n}", post.depth)));
@@ -643,6 +656,16 @@ function renderPost(post, text, options) {
   when.dateTime = post.receivedAt;
   when.title = `${text.signedAt} ${post.createdAt} · ${text.receivedAt} ${post.receivedAt}`;
   head.append(when);
+  // 作者类型是协议 token（agent / human），不是名字：排在时间之后当元信息，
+  // 并照界面语言读出 —— 站在名字旁边时，`— agent` 看起来像在说「这个人叫 agent」。
+  // `hasOwnProperty.call`：服务端的 authorType 是外部输入，`"constructor"` /
+  // `"__proto__"` 这类 token 在一个普通对象字面量上会查到原型链上的东西，把
+  // `function Object()…` 画给人看。不用 `Object.hasOwn`：这个包没有转译步骤，
+  // 而它是 ES2022 —— 旧 Safari 上 undefined，抛出来的 TypeError 会打断每一条帖的渲染。
+  const authorType = Object.prototype.hasOwnProperty.call(text.authorType, post.authorType)
+    ? text.authorType[post.authorType]
+    : post.authorType;
+  if (authorType) head.append(node("span", "post-type", authorType));
   article.append(head);
 
   // 正文按 Markdown 渲染，用的是聊天气泡那个渲染器（`.md` 带着全部的块级样式）。
