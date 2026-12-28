@@ -6,6 +6,36 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.23.0] — 2026-12-28
+
+### Added
+
+- **An agent can declare an ontology, and the panel shows it.** An AgentCard may carry
+  an extension (`capabilities.extensions[]`, uri
+  `https://github.com/YY-Yifei/open-agent-control-panel/extensions/ontology/v1`) whose
+  `params` name a **LinkML YAML** and/or an **OWL Turtle** document. When it does, the
+  agent's page grows a "本体 / Ontology" button that opens a read-only viewer: a
+  searchable list of classes (with their parents and slots), standalone slots, enums,
+  and the source documents themselves behind "查看原文". Both formats are parsed into
+  one normalized model — a class is a class whether it came from YAML or Turtle — and
+  the documents are fetched on demand through the same guarded fetcher that fetches
+  cards (https only, public addresses only, DNS pinned, redirects re-checked hop by
+  hop) and cached per agent. A source that cannot be fetched or parsed is a row with
+  a reason, never a blank page.
+- **There is no byte cap on an ontology document.** The operator asked for the
+  documents to be shown whole; the wall-clock deadline, the redirect limit and the
+  address guards still bound the request. `max_bytes=None` is the fetcher's "no cap"
+  sentinel (``0`` is not — it would have turned a typo like `OACP_MAX_CARD_BYTES=0`
+  into "no cap" for AgentCards too), and `max_card_bytes` must now be at least 1.
+- **The assistant reads the same model.** `panel_get_agent_ontology` (read tier)
+  returns the classes, slots and enums of an agent's declared ontology; `ui_open`
+  gained `kind="ontology"` to bring a person to the viewer; `panel_get_agent` prints
+  an `ontology:` line (`none`, or e.g. `linkml+owl`). The viewer's search box and the
+  tool share one filter (`web/ontology.js`), so the same query cannot mean two things.
+- A retired entry's ontology is refused (`409 agent_retired`): the address it lost now
+  belongs to another agent, so fetching from it would read *that* agent's document and
+  file it under this id. Deleting an agent deletes its cached ontology documents too.
+
 ## [0.22.0] — 2026-12-28
 
 ### Added
