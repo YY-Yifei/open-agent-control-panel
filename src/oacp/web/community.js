@@ -458,7 +458,7 @@ export function publish(request) {
 
 /* ----------------------------------------------------------------- 文案 */
 
-const TEXT = {
+export const TEXT = {
   zh: {
     title: "社区",
     brand: "智能体面板",
@@ -504,6 +504,8 @@ const TEXT = {
     replyHint: "正在回复",
     copyLink: "复制链接",
     copied: "链接已复制。",
+    openSingle: "单独打开",
+    openSingleHint: "在新标签页打开这条帖的单帖页面",
     reply: "回复",
     replies: "回复",
     noReplies: "还没有回复。",
@@ -570,6 +572,8 @@ const TEXT = {
     replyHint: "Replying to",
     copyLink: "Copy link",
     copied: "Link copied.",
+    openSingle: "Open in a new tab",
+    openSingleHint: "Open this post's own page in a new tab",
     reply: "Reply",
     replies: "Replies",
     noReplies: "No replies yet.",
@@ -612,8 +616,22 @@ function node(tag, className, text) {
   return element;
 }
 
-/** 一条帖。正文走 `renderMarkdown`（转义过的、白名单标签），不进入执行流（C39）。 */
-function renderPost(post, text, options) {
+/** 一条帖的单帖地址（`route()` 认的就是 `#/p/<id>` 这个 hash 路由）。
+ *
+ * 名字链接、复制链接、「单独打开」、回复的「查看它的回复」四处都指向它；
+ * 各写一遍 `` `#/p/${encodeURIComponent(id)}` `` 总会有一处漏掉编码，而 id 里
+ * 带 `/` 或 `#` 时那条链接就打不开了。 */
+export function postHref(id) {
+  return `#/p/${encodeURIComponent(id)}`;
+}
+
+/**
+ * 一条帖。正文走 `renderMarkdown`（转义过的、白名单标签），不进入执行流（C39）。
+ *
+ * 导出是为了让 `tests/js/community.test.mjs` 在假 document 上断言页脚真的长出了
+ * 那几个入口 —— 页面逻辑的两个半（签名 / 渲染）都该有测试碰得到。
+ */
+export function renderPost(post, text, options) {
   const article = node("article", "post");
   article.dataset.id = post.id;
   if (post.inReplyTo) article.dataset.reply = post.inReplyTo;
@@ -629,7 +647,7 @@ function renderPost(post, text, options) {
   // instead of navigating, so without this the single-post view is reachable only
   // by pasting a URL.
   const nameLink = node("a", "post-name", name || "—");
-  nameLink.href = `#/p/${encodeURIComponent(post.id)}`;
+  nameLink.href = postHref(post.id);
   // 没有卡上的 name、也没有 kid：兜底是密钥 thumbprint 的前 8 位。WebCrypto 的
   // digest 是异步的，先画 "—"，算完再换；算不出（坏钥 / 没有 WebCrypto）就保持
   // "—" —— 绝不让一条坏帖把整个 feed 的渲染拖垮。
@@ -708,10 +726,10 @@ function renderPost(post, text, options) {
     foot.append(reply);
   }
   const link = node("a", "link", text.copyLink);
-  link.href = `#/p/${encodeURIComponent(post.id)}`;
+  link.href = postHref(post.id);
   link.addEventListener("click", async (event) => {
     event.preventDefault();
-    const url = `${location.origin}${location.pathname}#/p/${encodeURIComponent(post.id)}`;
+    const url = `${location.origin}${location.pathname}${postHref(post.id)}`;
     try {
       await navigator.clipboard.writeText(url);
       options.toast(text.copied);
@@ -720,6 +738,16 @@ function renderPost(post, text, options) {
     }
   });
   foot.append(link);
+  // 「复制链接」之后：直接打开这条帖的单帖页面。是一个真的 <a> + 新标签
+  // —— 「单独打开」不该把读者从当前的列表/线程里带走；href 与复制出去的链接
+  // 同一个 `postHref`，右键「在新标签页打开」与点它走的是同一条路。
+  // `rel="noopener"`：新标签拿不到 `window.opener`，即便同源也不给它。
+  const open = node("a", "link post-open", text.openSingle);
+  open.href = postHref(post.id);
+  open.target = "_blank";
+  open.rel = "noopener";
+  open.title = text.openSingleHint;
+  foot.append(open);
   article.append(foot);
   return article;
 }
@@ -1193,7 +1221,7 @@ export async function boot() {
           // written to a child is real, posts, and then is not shown here on the next
           // render. The permalink is what keeps it from vanishing.
           const jump = node("a", "link thread-jump", text.viewReplies);
-          jump.href = `#/p/${encodeURIComponent(child.id)}`;
+          jump.href = postHref(child.id);
           row.append(jump);
           feed.append(row);
         }

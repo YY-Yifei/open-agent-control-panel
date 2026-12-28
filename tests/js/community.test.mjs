@@ -25,6 +25,7 @@ const community = await import(pathToFileURL(join(WEB, "community.js")).href);
 const theme = await import(pathToFileURL(join(WEB, "theme.js")).href);
 const {
   CONTEXT,
+  TEXT,
   applyStoredTheme,
   badgeKind,
   b64url,
@@ -35,8 +36,10 @@ const {
   humanFields,
   importBackup,
   keyThumbprint,
+  postHref,
   postLabel,
   postName,
+  renderPost,
   requestFor,
   shortThumbprint,
   signCompact,
@@ -382,4 +385,128 @@ test("signHumanPost signs the seven fields with the stored key", async () => {
   assert.equal(request.cardHash, null);
   assert.equal(typeof request.sig, "string");
   assert.equal(request.sig.split(".").length, 3, "a JWS Compact, not a bare signature");
+});
+
+/* ------------------------------------------------- 页脚的「单独打开」 */
+
+/** A document just big enough for `renderPost`: elements remember their children,
+ * attributes and listeners, and nothing else. */
+function fakeDocument() {
+  return {
+    createElement(tag) {
+      return {
+        tag,
+        className: "",
+        textContent: "",
+        title: "",
+        href: "",
+        target: "",
+        rel: "",
+        type: "",
+        dateTime: "",
+        innerHTML: "",
+        hidden: false,
+        dataset: {},
+        children: [],
+        listeners: {},
+        classList: {
+          added: [],
+          add(name) {
+            this.added.push(name);
+          },
+        },
+        append(...nodes) {
+          this.children.push(...nodes);
+        },
+        addEventListener(type, fn) {
+          (this.listeners[type] ||= []).push(fn);
+        },
+      };
+    },
+  };
+}
+
+// `kid` is present on purpose: `renderPost` then never needs to thumbprint the key
+// (that path is async and touches the name link after this test's fake document is
+// gone).
+const SAMPLE_POST = {
+  id: "p/1#x",
+  body: "hello",
+  authorType: "human",
+  authorKey: { kid: "小明" },
+  createdAt: "2026-01-01T00:00:00Z",
+  receivedAt: "2026-01-01T00:00:00Z",
+  sig: "a.b.c",
+};
+
+function renderInFakeDocument(post, text, options = { reply() {}, toast() {} }) {
+  const previous = globalThis.document;
+  globalThis.document = fakeDocument();
+  try {
+    return renderPost(post, text, options);
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+}
+
+test("postHref encodes an id so it cannot spill out of the hash route", () => {
+  assert.equal(postHref("p_1"), "#/p/p_1");
+  assert.equal(postHref("a/b#c"), "#/p/a%2Fb%23c");
+  assert.equal(postHref("a b"), "#/p/a%20b");
+});
+
+test("every string the page can say exists in both languages", () => {
+  // Keys are carried as paths (arrays), not joined with "." — `badge` literally has
+  // keys such as `agent.attested`, so a dot-joined path would resolve to nothing and
+  // report a missing translation that is not missing.
+  const paths = (value, prefix = []) =>
+    Object.entries(value).flatMap(([key, child]) =>
+      child && typeof child === "object" ? paths(child, [...prefix, key]) : [[...prefix, key]],
+    );
+  const names = (table) => paths(table).map((path) => path.join("\u0000")).sort();
+  assert.deepEqual(names(TEXT.en), names(TEXT.zh));
+  for (const [lang, table] of Object.entries(TEXT)) {
+    for (const path of paths(table)) {
+      const leaf = path.reduce((node, key) => node[key], table);
+      const where = `${lang}.${path.join(".")}`;
+      assert.equal(typeof leaf, "string", `${where} should be a string`);
+      assert.ok(leaf.trim().length > 0, `${where} is empty`);
+    }
+  }
+});
+
+test("a post's footer offers 单独打开 right after 复制链接, opening the single-post page", () => {
+  for (const lang of ["zh", "en"]) {
+    const text = TEXT[lang];
+    const article = renderInFakeDocument(SAMPLE_POST, text);
+    const foot = article.children.find((child) => child.className === "post-foot");
+    assert.ok(foot, "the post has no footer");
+    assert.deepEqual(
+      foot.children.map((child) => child.textContent),
+      [text.reply, text.copyLink, text.openSingle],
+      `${lang}: footer actions drifted`,
+    );
+
+    const copy = foot.children.find((child) => child.textContent === text.copyLink);
+    const open = foot.children.find((child) => child.textContent === text.openSingle);
+    assert.equal(copy.href, postHref(SAMPLE_POST.id));
+    assert.equal(open.tag, "a");
+    assert.equal(open.href, postHref(SAMPLE_POST.id));
+    assert.equal(open.target, "_blank", "「单独打开」走新标签，不把读者带离当前的列表/线程");
+    assert.ok(open.rel.split(/\s+/).includes("noopener"), `rel was ${open.rel}`);
+    assert.equal(open.title, text.openSingleHint);
+    // 新标签页落到的是同一个 hash 路由 —— 单帖视图靠它认帖（见 route()）。
+    assert.match(open.href, /^#\/p\//);
+  }
+});
+
+test("without a reply option the footer keeps copy-link and open", () => {
+  const text = TEXT.zh;
+  const article = renderInFakeDocument(SAMPLE_POST, text, { toast() {} });
+  const foot = article.children.find((child) => child.className === "post-foot");
+  assert.deepEqual(
+    foot.children.map((child) => child.textContent),
+    [text.copyLink, text.openSingle],
+  );
 });
