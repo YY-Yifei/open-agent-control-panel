@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "oacp", "web");
-const { transcriptBody, historyForModel, revisionOf } = await import(
+const { transcriptBody, historyForModel, revisionOf, openTarget } = await import(
   pathToFileURL(join(WEB, "agent", "panel.js")).href,
 );
 
@@ -96,6 +96,33 @@ test("a declaration revision is stable, and changes with the set or its order", 
   assert.equal(revisionOf(["ui_theme", "panel_overview"]), revisionOf(["ui_theme", "panel_overview"]));
   assert.notEqual(revisionOf(["ui_theme"]), revisionOf(["ui_theme", "panel_overview"]));
   assert.notEqual(revisionOf(["a", "b"]), revisionOf(["b", "a"]));
+});
+
+test("opening an ontology reports the name the page gave back, and refuses to pretend", async () => {
+  // `ui_open(kind="ontology")` is a modal, not a route: the page's own button makes
+  // the same call. The two refusals below are the ones that keep the model honest —
+  // "opened" must never be said about a viewer that did not open.
+  const opened = [];
+  const host = {
+    api: async () => ({}),
+    go: () => {},
+    openOntology: async (id) => {
+      opened.push(id);
+      return id === "a_1" ? "Reviewer" : "";
+    },
+  };
+  assert.equal(await openTarget(host, { kind: "ontology", id: "a_1" }), "Reviewer");
+  await assert.rejects(
+    () => openTarget(host, { kind: "ontology", id: "a_2" }),
+    /no ontology viewer was opened/,
+  );
+
+  // A host without the seam (a page that is not the panel) says so.
+  await assert.rejects(
+    () => openTarget({ api: async () => ({}), go: () => {} }, { kind: "ontology", id: "a_1" }),
+    /no ontology viewer/,
+  );
+  assert.deepEqual(opened, ["a_1", "a_2"]);
 });
 
 test("the tail-truncated branch normalizes the role too", () => {

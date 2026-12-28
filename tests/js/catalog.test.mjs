@@ -141,7 +141,7 @@ function notifySnapshot(overrides = {}) {
 test("every declaration is a legal name with an object schema, and none repeat", () => {
   const { api, ui } = fakeHost();
   const catalog = createCatalog({ api, ui, policy: "delegate" });
-  assert.equal(catalog.declarations.length, 33);
+  assert.equal(catalog.declarations.length, 34);
   const names = catalog.declarations.map((item) => item.name);
   assert.equal(new Set(names).size, names.length, "duplicate function name");
   for (const declaration of catalog.declarations) {
@@ -158,7 +158,7 @@ test("the policy decides what is even declared", () => {
   for (const policy of ["read", "act", "all", "delegate"]) {
     sizes[policy] = createCatalog({ api, ui, policy }).declarations.length;
   }
-  assert.deepEqual(sizes, { read: 25, act: 30, all: 32, delegate: 33 });
+  assert.deepEqual(sizes, { read: 26, act: 31, all: 33, delegate: 34 });
   // Inspection is `read` by construction, not by policy: the server opens the
   // file with mode=ro + query_only, so a write fails inside SQLite.
   const read = createCatalog({ api, ui, policy: "read" }).names;
@@ -1463,4 +1463,126 @@ test("a page of unreadable entries says so, and keeps its cursor", async () => {
   assert.match(result.parts[0].text, /^nextCursor=cur_9\n/);
   assert.match(result.parts[0].text, /no posts on this page/);
   assert.match(result.parts[0].text, /\(2 unreadable entries skipped\)/);
+});
+
+test("panel_get_agent_ontology reads the model and says when there is none", async () => {
+  const payload = {
+    state: "declared",
+    sources: [{ format: "linkml", url: "https://agent.example.com/ontology/schema.yaml", status: "ok", bytes: 120 }],
+    model: {
+      title: "Person ontology",
+      description: "",
+      classes: [{ id: "Person", label: "Person", description: "", parents: ["Agent"], slots: ["name"] }],
+      slots: [{ id: "name", label: "Name", description: "", range: "string", required: true, multivalued: null }],
+      enums: [{ id: "Status", label: "Status", description: "", values: ["active", "retired"] }],
+      counts: { classes: 1, slots: 1, enums: 1 },
+    },
+    warnings: [],
+  };
+  const { api, ui, calls } = fakeHost({ api: async () => payload });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "panel_get_agent_ontology",
+    arguments: { id: "a_1" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.equal(calls[0].path, "/api/panel/agents/a_1/ontology");
+  const text = result.parts[0].text;
+  assert.match(text, /ontology: declared/);
+  assert.match(text, /linkml .* ok/);
+  assert.match(text, /counts: classes=1 slots=1 enums=1/);
+  assert.match(text, /Person "Person" parents=Agent slots=name/);
+  assert.match(text, /name range=string required/);
+  assert.match(text, /Status: active, retired/);
+});
+
+test("panel_get_agent_ontology matches a class by its own slots, like the viewer does", async () => {
+  const payload = {
+    state: "declared",
+    sources: [{ format: "linkml", url: "https://agent.example.com/schema.yaml", status: "ok", bytes: 10 }],
+    model: {
+      title: "T",
+      classes: [
+        { id: "Person", label: "Person", description: "", parents: [], slots: ["birthDate"] },
+        { id: "Status", label: "Status", description: "", parents: [], slots: [] },
+      ],
+      slots: [{ id: "birthDate", label: "Birth date", description: "", range: "date" }],
+      enums: [],
+      counts: { classes: 2, slots: 1, enums: 0 },
+    },
+    warnings: [],
+  };
+  const { api, ui } = fakeHost({ api: async () => payload });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const found = await catalog.execute({
+    name: "panel_get_agent_ontology",
+    arguments: { id: "a_1", q: "birthdate" },
+    deadlineMs: 5000,
+  });
+  assert.match(found.parts[0].text, /Person/);
+  assert.doesNotMatch(found.parts[0].text, /"Status"/);
+  const missing = await catalog.execute({
+    name: "panel_get_agent_ontology",
+    arguments: { id: "a_1", q: "zzz" },
+    deadlineMs: 5000,
+  });
+  assert.match(missing.parts[0].text, /no entry matches q=zzz/);
+});
+
+test("panel_get_agent_ontology says plainly when the card declares nothing", async () => {
+  const { api, ui } = fakeHost({
+    api: async () => ({ state: "absent", sources: [], model: null, warnings: [] }),
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "panel_get_agent_ontology",
+    arguments: { id: "a_1" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /declares no ontology data source/);
+});
+
+test("panel_get_agent_ontology is read-tier and honours q", async () => {
+  const payload = {
+    state: "declared",
+    sources: [{ format: "owl", url: "https://agent.example.com/ontology.ttl", status: "error", errorCode: "parse_error", errorDetail: "line 12: boom" }],
+    model: {
+      title: "T",
+      classes: [
+        { id: "Person", label: "Person", description: "", parents: [], slots: [] },
+        { id: "Status", label: "Status", description: "", parents: [], slots: [] },
+      ],
+      slots: [],
+      enums: [],
+      counts: { classes: 2, slots: 0, enums: 0 },
+    },
+    warnings: ["owl: parse_error: line 12: boom"],
+  };
+  const { api, ui } = fakeHost({ api: async () => payload });
+  const read = createCatalog({ api, ui, policy: "read" });
+  assert.ok(read.names.includes("panel_get_agent_ontology"));
+  const result = await read.execute({
+    name: "panel_get_agent_ontology",
+    arguments: { id: "a_1", q: "pers" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  const text = result.parts[0].text;
+  assert.match(text, /Person/);
+  assert.doesNotMatch(text, /"Status"/);
+  assert.match(text, /parse_error: line 12: boom/);
+});
+
+test("ui_open carries kind=ontology through to the page", async () => {
+  const { api, ui, calls } = fakeHost();
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "ui_open",
+    arguments: { kind: "ontology", id: "a_1" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.deepEqual(calls.find((call) => call.open !== undefined), { open: "ontology:a_1" });
 });

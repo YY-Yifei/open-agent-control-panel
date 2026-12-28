@@ -14,7 +14,9 @@ therefore ships two modes:
 
 from __future__ import annotations
 
+import json
 from typing import Any, Iterable
+from urllib.parse import urljoin, urlsplit
 
 STRICT = "strict"
 RELAXED = "relaxed"
@@ -285,6 +287,71 @@ def accepts_images(card: dict[str, Any]) -> bool | None:
 def _is_image_mode(mode: str) -> bool:
     text = mode.strip().lower()
     return text == "*/*" or text.startswith("image/")
+
+
+# -------------------------------------------------------------------- ontology
+
+#: The AgentCard extension a card uses to declare its ontology data sources.
+#: A2A gives every extension a URI of its own; this one is ours, so it is a
+#: constant rather than a setting — the card and the panel have to agree on it.
+ONTOLOGY_EXTENSION_URI = (
+    "https://github.com/YY-Yifei/open-agent-control-panel/extensions/ontology/v1"
+)
+ONTOLOGY_FORMATS = ("linkml", "owl")
+
+
+def ontology_sources(card: Any, *, base_url: str = "") -> dict[str, Any]:
+    """The ontology sources this card declares: ``absent`` or ``declared``.
+
+    The declaration is an A2A extension (``capabilities.extensions[]``) whose
+    ``params`` names up to two documents: ``linkml`` (YAML) and ``owl`` (TTL).
+    Both are optional and at least one is needed — a card that names neither has
+    no ontology as far as the panel is concerned, and the UI then shows no entry
+    at all rather than a button opening an empty page.
+
+    Relative URLs resolve against ``base_url`` (the address the card was fetched
+    from), because an agent living under a path writes ``ontology/schema.yaml``
+    and means its own directory.
+
+    A value that is not an http(s) URL is kept as a source with a ``problem``
+    instead of being dropped: "declared, and unusable" is a different state
+    from "never declared", and the panel says which one it is.
+    """
+    if not isinstance(card, dict):
+        return {"state": "absent"}
+    capabilities = card.get("capabilities")
+    extensions = capabilities.get("extensions") if isinstance(capabilities, dict) else None
+    if not isinstance(extensions, list):
+        return {"state": "absent"}
+    extension = None
+    for item in extensions:
+        if isinstance(item, dict) and str(item.get("uri") or "").strip() == ONTOLOGY_EXTENSION_URI:
+            extension = item
+            break
+    if extension is None:
+        return {"state": "absent"}
+    params = extension.get("params")
+    if isinstance(params, str):
+        try:
+            params = json.loads(params)
+        except ValueError:
+            params = None
+    if not isinstance(params, dict):
+        return {"state": "absent"}
+    sources: list[dict[str, str]] = []
+    for fmt in ONTOLOGY_FORMATS:
+        raw = params.get(fmt)
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        url = raw.strip()
+        if base_url:
+            url = urljoin(base_url, url)
+        scheme = urlsplit(url).scheme.lower()
+        problem = "" if scheme in ("http", "https") else "bad_url"
+        sources.append({"format": fmt, "url": url, "problem": problem})
+    if not sources:
+        return {"state": "absent"}
+    return {"state": "declared", "sources": sources}
 
 
 # ----------------------------------------------------------------------- states

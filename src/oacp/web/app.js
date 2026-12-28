@@ -30,6 +30,9 @@ import {
 import { READING_DEFAULT, READING_NAMES, createLayout } from "./layout.js";
 // 转义只有一份：页面与测试都从这里取，抄一份就等于没测。
 import { esc } from "./html.js";
+// 本体模型的过滤判据只有一份（ontology.js）：查看器的搜索框与助手的
+// `panel_get_agent_ontology` 对同一个 q 必须给出同一个答案。
+import { ontologyFilter } from "./ontology.js";
 // 待定气泡：进度（A2A 的 status.message）只替换那一行，不进对话流。
 import { fillPending, pendingNode, progressKey } from "./progress.js";
 // 一条回答的用时怎么念：会话与助手抽屉共用这一份（单位词仍在 DICT 里）。
@@ -194,6 +197,42 @@ const DICT = {
     "info.status": "状态",
     "info.seen": "最近一次成功获取",
     "info.sessions": "会话",
+
+    // 本体（ontology）：卡片声明了才有入口，没声明就一点痕迹都没有。
+    "ontology": "本体",
+    "ontology.title": "智能体本体",
+    "ontology.loading": "正在读取本体…",
+    "ontology.search": "搜索类、槽位、枚举",
+    "ontology.noMatch": "没有匹配的条目",
+    "ontology.classes": "类",
+    "ontology.slots": "槽位",
+    "ontology.enums": "枚举",
+    "ontology.description": "描述",
+    "ontology.range": "范围",
+    "ontology.parents": "父类",
+    "ontology.required": "必填",
+    "ontology.multivalued": "多值",
+    "ontology.counts": "{classes} 个类 · {slots} 个槽位 · {enums} 个枚举",
+    "ontology.raw": "查看原文",
+    "ontology.rawLoading": "正在读取原文…",
+    "ontology.refresh": "刷新",
+    "ontology.refreshing": "正在刷新…",
+    "ontology.refreshFailed": "刷新失败：{detail}（下面仍是上一次读到的内容）",
+    "ontology.close": "关闭",
+    "ontology.empty": "这个智能体没有声明本体数据源",
+    "ontology.noModel": "没有可展示的模型：声明的源都没取回来，或者解析失败（原因见上方）",
+    "ontology.retired": "这个智能体已被接替：它的地址属于另一个智能体，不再读它的本体",
+    "ontology.failed": "读不出本体：{detail}",
+    "ontology.source.linkml": "LinkML",
+    "ontology.source.owl": "OWL",
+    "ontology.source.ok": "已取回",
+    "ontology.source.error": "取不到",
+    "ontology.source.bad_url": "地址不是 http(s) URL",
+    "ontology.source.unreachable": "取不回来：{detail}",
+    "ontology.source.timeout": "请求超时",
+    "ontology.source.tls_invalid": "TLS 证书无效",
+    "ontology.source.parse_error": "解析失败：{detail}",
+    "ontology.source.empty": "文件是空的",
 
     "time.just": "刚刚",
     "time.minutes": "{n} 分钟前",
@@ -417,6 +456,41 @@ const DICT = {
     "info.seen": "Last fetched",
     "info.sessions": "Conversations",
 
+    "ontology": "Ontology",
+    "ontology.title": "Agent ontology",
+    "ontology.loading": "Loading the ontology…",
+    "ontology.search": "Search classes, slots, enums",
+    "ontology.noMatch": "Nothing matches",
+    "ontology.classes": "Classes",
+    "ontology.slots": "Slots",
+    "ontology.enums": "Enums",
+    "ontology.description": "Description",
+    "ontology.range": "Range",
+    "ontology.parents": "Parents",
+    "ontology.required": "required",
+    "ontology.multivalued": "multivalued",
+    "ontology.counts": "{classes} classes · {slots} slots · {enums} enums",
+    "ontology.raw": "View source",
+    "ontology.rawLoading": "Loading the document…",
+    "ontology.refresh": "Refresh",
+    "ontology.refreshing": "Refreshing…",
+    "ontology.refreshFailed": "Refresh failed: {detail} (showing what was loaded before)",
+    "ontology.close": "Close",
+    "ontology.empty": "This agent declares no ontology data source",
+    "ontology.noModel": "No model to show: none of the declared sources could be fetched or parsed (see above)",
+    "ontology.retired": "This agent was replaced: its address now belongs to another agent, so its ontology is not read",
+    "ontology.failed": "Could not read the ontology: {detail}",
+    "ontology.source.linkml": "LinkML",
+    "ontology.source.owl": "OWL",
+    "ontology.source.ok": "fetched",
+    "ontology.source.error": "failed",
+    "ontology.source.bad_url": "the URL is not http(s)",
+    "ontology.source.unreachable": "could not fetch: {detail}",
+    "ontology.source.timeout": "the request timed out",
+    "ontology.source.tls_invalid": "the TLS certificate is not valid",
+    "ontology.source.parse_error": "could not parse: {detail}",
+    "ontology.source.empty": "the document is empty",
+
     "time.just": "just now",
     "time.minutes": "{n} min ago",
     "time.hours": "{n} h ago",
@@ -592,7 +666,12 @@ function autosize(textarea) {
 /** 隐私模式下读 localStorage 本身就会抛 —— 交给偏好控制器的是「有或没有」。 */
 /* -------------------------------------------------------------- API 层 */
 
-async function api(path, options = {}) {
+/**
+ * 发一次面板请求：口令头、accept-language、JSON 体与 401 口令门全在这一处。
+ * `api()` 与 `apiText()` 只是它上面的一层「怎么读响应体」——
+ * 一份鉴权管道抄两遍，口令流程一变就只会改到其中一份。
+ */
+async function panelFetch(path, options = {}) {
   const headers = { "accept-language": lang === "zh" ? "zh-CN,zh;q=0.9" : "en" };
   const init = { ...options, headers };
   if (options.body !== undefined && typeof options.body !== "string") {
@@ -624,8 +703,24 @@ async function api(path, options = {}) {
     error.code = payload && payload.code;
     throw error;
   }
+  return response;
+}
+
+async function api(path, options = {}) {
+  const response = await panelFetch(path, options);
   if (response.status === 204) return null;
   return response.json();
+}
+
+/* ------------------------------------------------------------------ 本体 */
+
+/**
+ * 取一段纯文本（本体原文）。与 `api()` 同一条口令与错误形状，只是不解析 JSON：
+ * 原文是一份 YAML/TTL 文档，不是 JSON，用 `api()` 会把它当成坏响应。
+ */
+async function apiText(path) {
+  const response = await panelFetch(path);
+  return response.text();
 }
 
 /* ------------------------------------------------------------------ 状态 */
@@ -960,6 +1055,9 @@ function renderTop() {
     <div class="top-actions">
       ${readingControl}
       ${stop}
+      ${agent.ontology && agent.ontology.state === "declared" && agent.status !== "retired"
+        ? `<button class="btn sm ghost" data-act="ontology" type="button">${esc(t("ontology"))}</button>`
+        : ""}
       <button class="btn sm ghost" data-act="info" type="button">${esc(t("info"))}</button>
       <button class="btn sm ghost" data-act="remove-agent" type="button">${esc(t("remove"))}</button>
     </div>`;
@@ -2323,6 +2421,33 @@ async function handleAction(action, element) {
       return stopTurn();
     case "info":
       return openInfoDialog();
+    case "ontology":
+      return openOntologyDialog();
+    case "ontology-refresh":
+      if (!ontologyView) return undefined;
+      return loadOntology(ontologyView.id, true);
+    case "ontology-raw": {
+      if (!ontologyView) return undefined;
+      const format = element && element.dataset ? element.dataset.format : "";
+      const box = $("#ontology-raw-box");
+      if (!format || !box) return undefined;
+      const seq = ++ontologyRawSeq;
+      box.innerHTML = `<p class="small muted">${esc(t("ontology.rawLoading"))}</p>`;
+      try {
+        const text = await apiText(
+          `${API}/agents/${encodeURIComponent(ontologyView.id)}/ontology/raw?format=${encodeURIComponent(
+            format,
+          )}`,
+        );
+        // 连点两个「查看原文」时，先发的那条可能后回来：只许最新一号写。
+        if (seq !== ontologyRawSeq || !box.isConnected) return undefined;
+        box.innerHTML = `<pre class="ontology-raw-pre">${esc(text)}</pre>`;
+      } catch (error) {
+        if (seq !== ontologyRawSeq || !box.isConnected) return undefined;
+        box.innerHTML = `<p class="small muted">${esc(error.message)}</p>`;
+      }
+      return undefined;
+    }
     case "remove-agent":
       return openRemoveAgentDialog();
     case "add-agent":
@@ -2494,6 +2619,315 @@ function openInfoDialog() {
     <footer>
       <button class="btn" data-close="1" type="button">${esc(t("cancel"))}</button>
     </footer>`);
+}
+
+/* ------------------------------------------------------------------ 本体 */
+
+//: 当前查看器的那一份（agent id + 数据 + 搜索词）。刷新、原文、搜索都从它出发 ——
+//: 三个入口各存一份，改写其中一个就会留下一个看不见的旧值。
+let ontologyView = null;
+//: 每次读本体 / 读原文都领一个新号。两次请求乱序回来时，只有最新那一号许写
+//: 界面 —— 否则一个慢的旧请求会把新请求的结果盖掉（刷新按钮尤其容易连点）。
+let ontologySeq = 0;
+let ontologyRawSeq = 0;
+
+function ontologyModel(data) {
+  const model = (data && data.model) || {};
+  return {
+    title: model.title || "",
+    description: model.description || "",
+    classes: Array.isArray(model.classes) ? model.classes : [],
+    slots: Array.isArray(model.slots) ? model.slots : [],
+    enums: Array.isArray(model.enums) ? model.enums : [],
+    counts: model.counts || { classes: 0, slots: 0, enums: 0 },
+  };
+}
+
+function ontologyClassHtml(item, slotById) {
+  const rows = (item.slots || [])
+    .map((id) => slotById.get(id))
+    .filter(Boolean)
+    .map((slot) => {
+      const flags = [];
+      if (slot.required === true) flags.push(t("ontology.required"));
+      if (slot.multivalued === true) flags.push(t("ontology.multivalued"));
+      return `<tr>
+        <td><code>${esc(slot.id)}</code></td>
+        <td>${esc(slot.label)}</td>
+        <td>${esc(slot.range || "—")}</td>
+        <td>${esc(flags.join(" · ") || "—")}</td>
+        <td>${esc(slot.description || "")}</td>
+      </tr>`;
+    });
+  const parents = (item.parents || []).length
+    ? `<div class="ontology-parents"><span class="muted">${esc(t("ontology.parents"))}</span> ${item.parents
+        .map((parent) => `<code>${esc(parent)}</code>`)
+        .join(" ")}</div>`
+    : "";
+  const table = rows.length
+    ? `<table class="ontology-slots">
+        <thead><tr>
+          <th>${esc(t("ontology.slots"))}</th><th></th>
+          <th>${esc(t("ontology.range"))}</th><th></th>
+          <th>${esc(t("ontology.description"))}</th>
+        </tr></thead>
+        <tbody>${rows.join("")}</tbody>
+      </table>`
+    : "";
+  return `<li class="ontology-class">
+    <details>
+      <summary><code>${esc(item.id)}</code> <span class="ontology-label">${esc(item.label)}</span></summary>
+      ${item.description ? `<p class="ontology-desc">${esc(item.description)}</p>` : ""}
+      ${parents}
+      ${table}
+    </details>
+  </li>`;
+}
+
+function ontologyEnumHtml(item) {
+  const values = (item.values || []).map((value) => `<code>${esc(value)}</code>`).join(" ");
+  return `<li class="ontology-enum">
+    <div><code>${esc(item.id)}</code> <span class="ontology-label">${esc(item.label)}</span></div>
+    ${item.description ? `<p class="ontology-desc">${esc(item.description)}</p>` : ""}
+    ${values ? `<div class="ontology-values">${values}</div>` : ""}
+  </li>`;
+}
+
+function ontologySourceBadge(source) {
+  const label = t(`ontology.source.${source.format}`);
+  if (source.status === "ok") {
+    return `<span class="badge ontology-badge-ok">${esc(label)} · ${esc(t("ontology.source.ok"))}</span>`;
+  }
+  const code = source.errorCode || "unreachable";
+  // `t()` 认不得的键会把键名原样吐出来 —— 后端新加一个 code 就会印出
+  // “ontology.source.agent_retired”。认不得就退回通用那句。
+  const key = `ontology.source.${code}`;
+  const known = (DICT[lang] && DICT[lang][key]) || (DICT.zh && DICT.zh[key]);
+  const why = t(known ? key : "ontology.source.unreachable", {
+    detail: source.errorDetail || code,
+  });
+  return `<span class="badge ontology-badge-error">${esc(label)} · ${esc(t("ontology.source.error"))}</span>
+    <span class="ontology-why">${esc(why)}</span>`;
+}
+
+function ontologySlotHtml(slot) {
+  const flags = [];
+  if (slot.required === true) flags.push(t("ontology.required"));
+  if (slot.multivalued === true) flags.push(t("ontology.multivalued"));
+  const meta = [`${t("ontology.range")} ${slot.range || "—"}`, ...flags].join(" · ");
+  return `<li class="ontology-slot">
+    <div><code>${esc(slot.id)}</code> <span class="ontology-label">${esc(slot.label)}</span></div>
+    ${slot.description ? `<p class="ontology-desc">${esc(slot.description)}</p>` : ""}
+    <div class="ontology-meta muted">${esc(meta)}</div>
+  </li>`;
+}
+
+function ontologyListsHtml(model, query) {
+  const filtered = ontologyFilter(model, query);
+  const slotById = new Map(model.slots.map((slot) => [slot.id, slot]));
+  const classes = filtered.classes.map((item) => ontologyClassHtml(item, slotById)).join("");
+  // 槽位也要单独列：模型里可以有没有被任何类引用的槽位，只在类下面看是看不到的。
+  const slots = filtered.slots.map(ontologySlotHtml).join("");
+  const enums = filtered.enums.map(ontologyEnumHtml).join("");
+  // 只有**搜索**没匹配到才说「没有匹配的条目」：空搜索时一个枚举都没有的模型
+  // 很常见（LinkML 里大量如此），把那叫做「搜索没匹配」是说反了。
+  const none = filtered.needle
+    ? `<p class="small muted">${esc(t("ontology.noMatch"))}</p>`
+    : "";
+  return {
+    classCount: filtered.classes.length,
+    slotCount: filtered.slots.length,
+    enumCount: filtered.enums.length,
+    classes: classes ? `<ul class="ontology-list">${classes}</ul>` : none,
+    slots: slots ? `<ul class="ontology-list">${slots}</ul>` : none,
+    enums: enums ? `<ul class="ontology-list">${enums}</ul>` : none,
+  };
+}
+
+function ontologyModalHtml(agent, data, query) {
+  const model = ontologyModel(data);
+  // 全部源都没取到 / 没解析出来时 `model` 是 null：那时**没有模型**，
+  // 不是「搜索没匹配」—— 一句「没有匹配的条目」会把这两件事说成一件。
+  const hasModel = Boolean(data && data.model);
+  const lists = hasModel ? ontologyListsHtml(model, query) : null;
+  const sources = (data && data.sources) || [];
+  const warnings = ((data && data.warnings) || [])
+    .map((warning) => `<li>${esc(warning)}</li>`)
+    .join("");
+  // 只有真的取回过字节的源才有原文可看；取不回来的源点下去只会得到一句 502。
+  const raw = sources
+    .filter((source) => Number(source.bytes) > 0)
+    .map(
+      (source) =>
+        `<button class="btn ghost sm" type="button" data-act="ontology-raw" data-format="${esc(
+          source.format,
+        )}">${esc(t("ontology.raw"))} · ${esc(t(`ontology.source.${source.format}`))}</button>`,
+    )
+    .join("");
+  const sub = hasModel ? [model.title, model.description].filter(Boolean).join(" — ") : "";
+  const body = hasModel
+    ? `<div class="ontology-counts">${esc(t("ontology.counts", model.counts))}</div>
+    <input id="ontology-search" class="ontology-search" type="search" autocomplete="off"
+      placeholder="${esc(t("ontology.search"))}" value="${esc(query || "")}" />
+    ${warnings ? `<ul class="ontology-warnings">${warnings}</ul>` : ""}
+    <section class="ontology-section">
+      <h3 id="ontology-classes-title">${esc(t("ontology.classes"))} (${lists.classCount})</h3>
+      <div id="ontology-classes">${lists.classes}</div>
+    </section>
+    <section class="ontology-section">
+      <h3 id="ontology-slots-title">${esc(t("ontology.slots"))} (${lists.slotCount})</h3>
+      <div id="ontology-slots">${lists.slots}</div>
+    </section>
+    <section class="ontology-section">
+      <h3 id="ontology-enums-title">${esc(t("ontology.enums"))} (${lists.enumCount})</h3>
+      <div id="ontology-enums">${lists.enums}</div>
+    </section>`
+    : `<p class="small muted">${esc(t("ontology.noModel"))}</p>
+    ${warnings ? `<ul class="ontology-warnings">${warnings}</ul>` : ""}`;
+  return `
+    <h2>${esc(t("ontology.title"))}${agent && agent.name ? ` · ${esc(agent.name)}` : ""}</h2>
+    ${sub ? `<p class="sub">${esc(sub)}</p>` : ""}
+    <div class="ontology-sources">${sources.map(ontologySourceBadge).join("")}</div>
+    ${body}
+    ${raw
+      ? `<section class="ontology-raw">
+      <div class="ontology-raw-actions">${raw}</div>
+      <div id="ontology-raw-box"></div>
+    </section>`
+      : ""}
+    <footer>
+      <button class="btn ghost" type="button" data-act="ontology-refresh">${esc(t("ontology.refresh"))}</button>
+      <button class="btn" data-close="1" type="button">${esc(t("ontology.close"))}</button>
+    </footer>`;
+}
+
+async function openOntologyDialog(agentId) {
+  const id = agentId || state.agentId;
+  if (!id) return "";
+  let agent = state.agents.find((item) => item.id === id) || null;
+  if (!agent) {
+    // 不在已加载的列表里（列表有 limit）：先向服务端问一次这个智能体的声明。
+    // 不看一眼就返回 id，等于替服务端答应「已打开」—— 而它可能压根没声明。
+    try {
+      const data = await api(`${API}/agents/${encodeURIComponent(id)}`);
+      // 详情接口把本体声明放在**顶层**（与 agent 并列），不在 agent 里面：
+      // 不并回来，下面的 absent / retired 两道关就都不认，弹窗会开成空本体。
+      agent = data.agent ? { ...data.agent, ontology: data.ontology } : null;
+    } catch (error) {
+      toast(error.message, "warn");
+      return "";
+    }
+  }
+  // 卡片没有声明本体：不打开一个空窗 —— 与面板上不出现入口是同一条规矩。
+  if (agent && agent.ontology && agent.ontology.state === "absent") {
+    toast(t("ontology.empty"), "warn");
+    return "";
+  }
+  // 已被接替的条目：服务端会拒（409 agent_retired），地址现在属于别的智能体。
+  // 在这里就拦住并返回空串 —— 否则 `ui_open` 会向模型报告「已打开」，
+  // 而人在页面上看到的只是一张错误弹窗。
+  if (agent && agent.status === "retired") {
+    toast(t("ontology.retired"), "warn");
+    return "";
+  }
+  ontologyView = { id, agent, data: null, query: "" };
+  openModal(`<h2>${esc(t("ontology.title"))}</h2><p class="sub">${esc(t("ontology.loading"))}</p>`, {
+    className: "ontology-modal",
+  });
+  // 不等抓取：首读要连源站抓文档（每个源最长一分钟），而 `ui_open` 只有 10 秒
+  // 的预算。弹窗已经开在屏幕上了，数据到了再画 —— 让它等，模型就会被判超时。
+  loadOntology(id, false).catch((error) => console.warn("ontology load failed", error));
+  return (agent && agent.name) || id;
+}
+
+/** 刷新进行中：把按钮按下去并换文案 —— 一次刷新可能要重抓两个源（各一分钟）。 */
+function markOntologyRefreshing(loading) {
+  const button = $('[data-act="ontology-refresh"]');
+  if (!button) return;
+  button.disabled = Boolean(loading);
+  button.textContent = loading ? t("ontology.refreshing") : t("ontology.refresh");
+}
+
+async function loadOntology(id, refresh) {
+  if (!ontologyView || ontologyView.id !== id) return;
+  if (refresh && ontologyView.loading) return;
+  const seq = ++ontologySeq;
+  ontologyView.loading = true;
+  if (refresh) markOntologyRefreshing(true);
+  try {
+    const data = await api(
+      `${API}/agents/${encodeURIComponent(id)}/ontology${refresh ? "?refresh=1" : ""}`,
+    );
+    // 强制刷新要重抓每个源（可能各一分钟）：连点两下刷新、或关掉再打开同一个
+    // 智能体时，旧那一条会晚回来 —— 只许最新一号写进视图。
+    if (!ontologyView || ontologyView.id !== id || seq !== ontologySeq) return;
+    ontologyView.data = data;
+  } catch (error) {
+    if (!ontologyView || ontologyView.id !== id || seq !== ontologySeq) return;
+    ontologyView.loading = false;
+    markOntologyRefreshing(false);
+    if (!$(".ontology-modal")) {
+      ontologyView = null;
+      return;
+    }
+    // 屏幕上已经有内容时，一次刷新失败不该把它擦掉：说一句就够。
+    if (ontologyView.data) {
+      toast(t("ontology.refreshFailed", { detail: error.message }), "warn");
+      return;
+    }
+    openModal(
+      `<h2>${esc(t("ontology.title"))}</h2>
+       <p class="sub">${esc(t("ontology.failed", { detail: error.message }))}</p>
+       <footer><button class="btn" data-close="1" type="button">${esc(t("ontology.close"))}</button></footer>`,
+      { className: "ontology-modal" },
+    );
+    return;
+  }
+  ontologyView.loading = false;
+  markOntologyRefreshing(false);
+  paintOntology(true);
+}
+
+function paintOntology(full) {
+  if (!ontologyView || !ontologyView.data) return;
+  const { agent, data, query } = ontologyView;
+  // 抓取途中人可能已经关掉弹窗（或被别的弹窗顶掉）：那时不要再把它弹回来。
+  if (!$(".ontology-modal")) {
+    ontologyView = null;
+    return;
+  }
+  if (data.state !== "declared") {
+    openModal(
+      `<h2>${esc(t("ontology.title"))}</h2><p class="sub">${esc(t("ontology.empty"))}</p>
+       <footer><button class="btn" data-close="1" type="button">${esc(t("ontology.close"))}</button></footer>`,
+      { className: "ontology-modal" },
+    );
+    return;
+  }
+  if (full) {
+    openModal(ontologyModalHtml(agent, data, query), { className: "ontology-modal" });
+    const search = $("#ontology-search");
+    if (search) {
+      search.addEventListener("input", () => {
+        ontologyView.query = search.value;
+        paintOntology(false);
+      });
+    }
+    return;
+  }
+  // 只换列表：搜索框本身不重画，光标与输入法都在原地。
+  const lists = ontologyListsHtml(ontologyModel(data), query);
+  const boxes = [
+    ["#ontology-classes", "#ontology-classes-title", "ontology.classes", lists.classes, lists.classCount],
+    ["#ontology-slots", "#ontology-slots-title", "ontology.slots", lists.slots, lists.slotCount],
+    ["#ontology-enums", "#ontology-enums-title", "ontology.enums", lists.enums, lists.enumCount],
+  ];
+  for (const [box, title, key, html, count] of boxes) {
+    const node = $(box);
+    const heading = $(title);
+    if (node) node.innerHTML = html;
+    if (heading) heading.textContent = `${t(key)} (${count})`;
+  }
 }
 
 function openRemoveAgentDialog() {
@@ -3534,6 +3968,8 @@ window.oacp = {
   // 「模型说改了、页面没变」在这里不可能发生。
   notifySettings: (patch = {}) => applyNotifySettings(patch),
   notifyDone: (info = {}) => notifyDone(info),
+  // 本体查看器：助手 `ui_open(kind="ontology")` 走这一条，与面板上那个按钮同路。
+  openOntology: (id) => openOntologyDialog(id),
   /**
    * 布局：模型与人共用同一条写入口（layout.apply → CSS 变量 → localStorage）。
    * `action` 只决定「读 / 写 / 复位」，写法本身只有一份 —— 两条路迟早会

@@ -36,6 +36,9 @@ dependencies = [
     "fastapi>=0.110",
     "httpx>=0.27",
     "uvicorn>=0.27",
+    # LinkML ontologies are YAML; PyYAML is the only new dependency the
+    # ontology view brings, and it is pure Python (wheels for every platform).
+    "pyyaml>=6.0",
 ]
 
 [project.optional-dependencies]

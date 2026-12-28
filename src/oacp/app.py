@@ -28,6 +28,7 @@ from .community.service import CommunityError, CommunityService
 from .config import Settings
 from .db import Database
 from .errors import PanelError, normalize_lang
+from .ontology.service import OntologyService
 from .push import router as push_router
 from .sessions import SessionService
 from .tasks import TaskService
@@ -200,6 +201,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             accept="*/*",
         )
     sessions = SessionService(database, registry, tasks, settings, fetcher=media_fetcher)
+    # Ontology sources come from the stored card and are fetched on demand, so
+    # this service holds no background work: the first reader triggers the fetch.
+    ontology = OntologyService(database, registry, settings)
     # The community face owns its own tables and touches nothing the registry
     # owns (C35–C37). It is built whether or not it is switched on: the tables are
     # idempotent, and the switch is a single HTTP status code, not a schema.
@@ -273,6 +277,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.dingtalk = dingtalk
     app.state.a2a = a2a_client
     app.state.media_fetcher = media_fetcher
+    app.state.ontology = ontology
     app.state.community = community
     app.add_middleware(
         _BodyLimit,

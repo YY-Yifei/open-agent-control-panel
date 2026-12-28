@@ -203,7 +203,7 @@ stateless 下每轮必须自带 `history`。存浏览器，后端零改动，**v
 
 ---
 
-## 4. 能力目录（声明 26 + 隐藏 1）
+## 4. 能力目录（声明 34 + 隐藏 1）
 
 命名全部合协议正则 `^[a-z][a-z0-9_]{0,63}$`。
 
@@ -220,6 +220,8 @@ stateless 下每轮必须自带 `history`。存浏览器，后端零改动，**v
 > `community_post` 为 read，`community_publish` 为 act + 确认门），故为 33 声明。
 > 它**推翻**了 README 里「不给助手读社区的工具」那条旧决定 —— 需求方要求「网页能
 > 用的，助手也要能用」；代价与抵法见 §4.3。
+> 2026-12-28 增补 `panel_get_agent_ontology`（read 档，读智能体声明的本体），故为 34
+> 声明；`ui_open` 的 `kind` 同时多了一个 `ontology`（把用户带到本体查看器）。
 
 ### 4.1 前端原生（13 个：12 read + 1 act）—— 只有浏览器能做
 
@@ -231,7 +233,7 @@ stateless 下每轮必须自带 `history`。存浏览器，后端零改动，**v
 | `ui_notify_settings` | `action: get\|set\|reset`, `enabled`, `sound`, `tone: chime\|bell\|blip`, `volume: 0~100`, `backgroundOnly`, `desktop` | **任务完成提醒的偏好**：是否提醒、音效开关、音色、音量、只在页面在后台时提醒、系统通知。`desktop=true` 只有浏览器**已授权**通知时才落地；还没授权时如实回 `desktop stayed off: …`，绝不假装打开（模型调用不是用户手势，在那条路径上弹授权框只会被静默拒绝） |
 | `ui_notify` | `title, body` | **系统通知**（Notification API；未授权则请求一次；被拒回 `NOTIFICATION_DENIED`） |
 | `ui_toast` | `text, level: ok\|warn\|error` | 页内提示（复用现有 `toast`） |
-| `ui_open` | `kind: agent\|session, id` | 路由跳转（走现有 `go()`） |
+| `ui_open` | `kind: agent\|session\|ontology, id` | 路由跳转（走现有 `go()`）；`ontology` 打开该智能体的本体查看器（弹窗，不是路由） |
 | `ui_draft` | `text`, `mode: append\|replace` | **把一段话写进输入框**（不发送）。默认 `append`：接在用户已有草稿之后、**绝不覆盖**；`mode=replace` 才整段替换 —— 那是模型改写**它自己刚写的**草稿（「缩短它」）的唯一手段。返回值说明是 written / appended / replaced 哪一种 |
 | `ui_download` | `attachment_id` | 下载附件到本地（带 token 的 fetch + Blob URL，用完 `revokeObjectURL`） |
 | `ui_preview` | `attachment_id` | **把附件打开给用户看**：图片放大、文本显示内容（`textContent` + 截断提示）、PDF 与其他给下载入口。**read 档**：看什么都不改。两条守卫在接缝里——必须有打开的会话，且 id 必须属于它（id 是自增整数，不加这条就能枚举到别的会话） |
@@ -263,6 +265,7 @@ police 的一直是「**会不会动数据**」，不是「会不会动像素」
 | `panel_search(q, scope)` | `GET /search`（**新增，只读**） | read |
 | `panel_list_agents(q, status, limit)` | `GET /agents` | read |
 | `panel_get_agent(id)` | `GET /agents/{id}` | read |
+| `panel_get_agent_ontology(id, q?)` | `GET /agents/{id}/ontology` | read |
 | `panel_list_sessions(agent_id, limit)` | `GET /sessions` | read |
 | `panel_get_session(id, limit)` | `GET /sessions/{id}` | read |
 | `panel_list_tasks(state, limit)` | `GET /tasks` | read |
@@ -348,8 +351,8 @@ agent 的链。发帖的每一次都卡在用户眼前 —— 确认门里是**�
 | `panel_send_message` | 不是删掉，是**默认不声明**（§4.4） | 0 行，改策略 |
 
 `--agent-policy` 决定**声明期就减面**：`read` 策略下，act 与 destroy 根本不出现在
-declare 里。四档：`read`（12+10+3=25）/ `act`（+5=30，默认；3 个 `panel_*` + 1 个
-`ui_attach` + 1 个 `community_publish`）/ `all`（+2=32）/ `delegate`（+1=33，首版不默认声明）。
+declare 里。四档：`read`（12+10+4=26）/ `act`（+5=31，默认；3 个 `panel_*` + 1 个
+`ui_attach` + 1 个 `community_publish`）/ `all`（+2=33）/ `delegate`（+1=34，首版不默认声明）。
 
 ### 4.6 准入判据：一个页面功能该不该也成为一个 function
 

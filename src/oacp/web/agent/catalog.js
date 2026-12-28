@@ -31,6 +31,9 @@ import { THEME_HINTS, THEME_VALUES } from "../theme.js";
 // 面板里给人看的名字与这里给模型读的名字必须是同一个，否则「帖子上写着谁」有两个答案。
 // 它住在不依赖社区页的小模块里：助手抽屉不该为了一个名字把整页社区模块都拉进来。
 import { postLabel } from "../author.js";
+// 本体模型的过滤判据同理（ontology.js）：查看器与这个工具对同一个 q
+// 必须是同一个答案 —— 各写一份迟早出现「页面搜到了、工具说没有」。
+import { ontologyFilter } from "../ontology.js";
 
 /** Result text larger than this is cut before it reaches the model. */
 export const MAX_RESULT_CHARS = 4000;
@@ -573,10 +576,10 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
       tier: TIER_READ,
       declaration: {
         name: "ui_open",
-        description: "把用户带到面板上的某个智能体或会话。能显示的东西优先用它，而不是让用户自己找。",
+        description: "把用户带到面板上的某个智能体、会话或本体查看器。能显示的东西优先用它，而不是让用户自己找。",
         timeoutMs: 10000,
         parameters: object({
-          kind: { type: "string", enum: ["agent", "session"], description: "agent=某智能体的会话列表, session=某个会话" },
+          kind: { type: "string", enum: ["agent", "session", "ontology"], description: "agent=某智能体的会话列表, session=某个会话, ontology=某个智能体的本体查看器" },
           id: { type: "string", minLength: 1, maxLength: 120 },
         }, ["kind", "id"]),
       },
@@ -786,7 +789,7 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
       tier: TIER_READ,
       declaration: {
         name: "panel_get_agent",
-        description: "一个智能体的详情：名称、描述、地址、状态、技能与最近任务。",
+        description: "一个智能体的详情：名称、描述、地址、状态、技能、本体声明与最近任务。",
         timeoutMs: 15000,
         parameters: object({ id: { type: "string", minLength: 1, maxLength: 120 } }, ["id"]),
       },
@@ -795,6 +798,11 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
         const agent = data.agent || {};
         const skills = (agent.skills || []).slice(0, 12).join(", ");
         const tasks = (data.tasks || []).slice(0, 8).map(formatTask);
+        const ontology = data.ontology || {};
+        const ontologyLine =
+          ontology.state === "declared"
+            ? `ontology: ${(ontology.sources || []).map((source) => source.format).join("+")}`
+            : "ontology: none";
         return clip(
           [
             `id=${agent.id} status=${agent.status}`,
@@ -802,12 +810,114 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
             `url: ${agent.url || ""}`,
             agent.description ? `description: ${line(agent.description, 400)}` : "",
             skills ? `skills: ${skills}` : "",
+            ontologyLine,
             `tasks: total=${(data.stats || {}).taskCount || 0} active=${(data.stats || {}).activeTaskCount || 0}`,
             ...tasks,
           ]
             .filter(Boolean)
             .join("\n"),
         );
+      },
+    },
+    {
+      tier: TIER_READ,
+      declaration: {
+        name: "panel_get_agent_ontology",
+        description:
+          "一个智能体声明的本体（ontology）模型：类 / 槽位 / 枚举的清单，来自 LinkML YAML 或 OWL Turtle。没有声明时如实说没有。q 可按名称或描述过滤。",
+        // 首读要按顺序抓两个源（每个最长 60s），再解析：60s 会把一次正常的首读判成超时。
+        timeoutMs: 150000,
+        parameters: object({
+          id: { type: "string", minLength: 1, maxLength: 120 },
+          q: { type: "string", maxLength: 100, description: "只列 id、标签或描述里包含它的条目" },
+        }, ["id"]),
+      },
+      run: async ({ id, q }) => {
+        const data = await api(`/api/panel/agents/${encodeURIComponent(id)}/ontology`);
+        if (!data || data.state !== "declared") {
+          return "this agent declares no ontology data source";
+        }
+        const sources = (data.sources || []).map((source) => {
+          const status =
+            source.status === "ok"
+              ? "ok"
+              : `${source.errorCode || "unreachable"}${
+                  source.errorDetail ? `: ${line(source.errorDetail, 120)}` : ""
+                }`;
+          return `  ${source.format} ${source.url} ${status}${source.bytes ? ` (${source.bytes}B)` : ""}`;
+        });
+        const model = data.model || {};
+        // 与查看器的搜索框同一把尺子（ontology.js）。
+        const filtered = ontologyFilter(model, q);
+        const classes = filtered.classes;
+        const slots = filtered.slots;
+        const enums = filtered.enums;
+        const bits = ["ontology: declared", "sources:", ...sources];
+        if (!model.counts) {
+          bits.push("model: not available (no source parsed)");
+        } else {
+          bits.push(
+            `title: ${line(model.title || "", 120) || "(untitled)"}`,
+            `counts: classes=${model.counts.classes} slots=${model.counts.slots} enums=${model.counts.enums}`,
+          );
+          if (classes.length) {
+            bits.push("classes:");
+            bits.push(
+              ...classes.slice(0, 40).map((item) => {
+                const parents = (item.parents || []).length
+                  ? ` parents=${item.parents.join(",")}`
+                  : "";
+                const own = (item.slots || []).length ? ` slots=${item.slots.join(",")}` : "";
+                return `  ${item.id} "${line(item.label, 60)}"${parents}${own}`;
+              }),
+            );
+            // 被裁掉的要说出来：counts: 报的是总数，列表却只到 40 —— 不说
+            // 就等于让模型以为这就是全部。
+            if (classes.length > 40) {
+              // 已经带着 q 还被裁：再叫人「用 q 缩小」帮不上忙，只会催它换词重试。
+              bits.push(`  … +${classes.length - 40} more${filtered.needle ? "" : " (narrow with q)"}`);
+            }
+          }
+          if (slots.length) {
+            bits.push("slots:");
+            bits.push(
+              ...slots.slice(0, 40).map((item) => {
+                const flags = [];
+                if (item.required === true) flags.push("required");
+                if (item.multivalued === true) flags.push("multivalued");
+                return `  ${item.id} range=${item.range || "?"}${
+                  flags.length ? ` ${flags.join(" ")}` : ""
+                }`;
+              }),
+            );
+            if (slots.length > 40) {
+              bits.push(`  … +${slots.length - 40} more${filtered.needle ? "" : " (narrow with q)"}`);
+            }
+          }
+          if (enums.length) {
+            bits.push("enums:");
+            bits.push(
+              ...enums
+                .slice(0, 20)
+                .map((item) => `  ${item.id}: ${(item.values || []).join(", ") || "(no values)"}`),
+            );
+            if (enums.length > 20) {
+              bits.push(`  … +${enums.length - 20} more${filtered.needle ? "" : " (narrow with q)"}`);
+            }
+          }
+        }
+        if (model.counts && filtered.needle && !classes.length && !slots.length && !enums.length) {
+          // 静默省略会被读成「模型里没有这些」—— 而其实是这个 q 什么都没匹配到。
+          bits.push(`no entry matches q=${line(filtered.needle, 60)}`);
+        }
+        const warnings = data.warnings || [];
+        if (warnings.length) {
+          bits.push("warnings:", ...warnings.slice(0, 10).map((warning) => `  ${warning}`));
+          if (warnings.length > 10) {
+            bits.push(`  … +${warnings.length - 10} more warnings`);
+          }
+        }
+        return clip(bits.join("\n"));
       },
     },
     {

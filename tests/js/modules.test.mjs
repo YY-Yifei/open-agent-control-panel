@@ -45,6 +45,7 @@ const SHIPPED = [
   "community.js",
   "jcs.js",
   "md.js",
+  "ontology.js",
   "progress.js",
   "html.js",
   "agent/panel.js",

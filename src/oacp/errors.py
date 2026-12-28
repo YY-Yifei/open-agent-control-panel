@@ -113,6 +113,21 @@ TEXTS: dict[str, dict[str, str]] = {
     # Wording is operation-neutral on purpose: the same row is refused by *sending*
     # to its conversations and by *refreshing* its card, and "cannot be messaged"
     # would describe an action the reader did not take on the second one.
+    # Ontology. The panel shows an ontology entry only when the card declares one;
+    # these three codes are for the calls that arrive anyway (a stale page, an id
+    # typed by the assistant).
+    "ontology_not_declared": {
+        "zh": "智能体 {agent_id} 的卡片没有声明本体数据源",
+        "en": "agent {agent_id} declares no ontology data source",
+    },
+    "ontology_format_unknown": {
+        "zh": "这个智能体没有声明格式为 {format} 的本体（只认 linkml / owl）",
+        "en": "this agent declared no ontology of format {format} (linkml or owl)",
+    },
+    "ontology_source_failed": {
+        "zh": "这个智能体的 {format} 本体源没有取回来；打开本体查看器看具体原因",
+        "en": "the {format} ontology source could not be fetched; open the ontology viewer for the reason",
+    },
     "agent_retired": {
         "zh": "智能体 {agent_id} 已不再持有它原来的地址 —— 同一地址上现在是另一个智能体，"
         "所以不能再对它做这个操作；它的历史保留，用同一个名字（同一 host 与 path）"

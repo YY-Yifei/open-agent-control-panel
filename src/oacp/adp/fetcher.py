@@ -57,7 +57,7 @@ class GuardedFetcher:
     def __init__(
         self,
         *,
-        max_bytes: int = DEFAULT_MAX_BYTES,
+        max_bytes: int | None = DEFAULT_MAX_BYTES,
         connect_timeout: float = DEFAULT_CONNECT_TIMEOUT,
         total_timeout: float = DEFAULT_TOTAL_TIMEOUT,
         max_redirects: int = DEFAULT_MAX_REDIRECTS,
@@ -65,6 +65,11 @@ class GuardedFetcher:
         allow_private: bool = False,
         accept: str = "application/json",
     ) -> None:
+        # ``None`` means no byte cap (the ontology view asks for that: the document
+        # is shown whole). It is a sentinel rather than ``0`` on purpose — ``0``
+        # would quietly turn a typo like ``OACP_MAX_CARD_BYTES=0`` into "no cap"
+        # for AgentCards too. Anything else is a cap, and the deadline below still
+        # bounds how long a body may take to arrive.
         self.max_bytes = max_bytes
         self.connect_timeout = connect_timeout
         self.total_timeout = total_timeout
@@ -157,6 +162,11 @@ class GuardedFetcher:
         addresses: list[str],
         remaining: float,
     ) -> tuple[int, dict[str, str], bytes]:
+        # The httpx timeout is per read, not for the whole body: a source that
+        # trickles a chunk a second would otherwise hold the request open for as
+        # long as it likes. The wall-clock deadline below is what makes
+        # ``total_timeout`` mean total.
+        deadline = time.monotonic() + max(0.1, remaining)
         pinned_url, host_header, server_hostname = net.pin_target(url, addresses[0])
         headers = {"user-agent": self.user_agent, "accept": self.accept, **host_header}
         timeout = httpx.Timeout(
@@ -179,7 +189,7 @@ class GuardedFetcher:
                     status = response.status_code
                     if status in REDIRECT_STATUSES:
                         return status, dict(response.headers), b""
-                    body = self._read_capped(response)
+                    body = self._read_capped(response, deadline)
                     return status, dict(response.headers), body
         except FetchError:
             raise
@@ -192,17 +202,19 @@ class GuardedFetcher:
         except (httpx.HTTPError, OSError) as exc:
             raise FetchError("CARD_UNREACHABLE", f"fetch failed: {exc}") from exc
 
-    def _read_capped(self, response: httpx.Response) -> bytes:
+    def _read_capped(self, response: httpx.Response, deadline: float | None = None) -> bytes:
         chunks: list[bytes] = []
         total = 0
         for chunk in response.iter_bytes():
             total += len(chunk)
-            if total > self.max_bytes:
+            if self.max_bytes is not None and total > self.max_bytes:
                 raise FetchError(
                     "CARD_TOO_LARGE",
                     f"response body exceeds {self.max_bytes} bytes",
                     {"maxCardBytes": self.max_bytes},
                 )
+            if deadline is not None and time.monotonic() > deadline:
+                raise FetchError("CARD_TIMEOUT", "fetch exceeded its total time budget")
             chunks.append(chunk)
         return b"".join(chunks)
 

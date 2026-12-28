@@ -1777,3 +1777,70 @@ body.resizing {
   box-shadow: 0 6px 20px var(--shadow);
   z-index: 5;
 }
+
+/* ------------------------------------------------------------------ 本体查看器 */
+
+/* 比确认框宽：一张类/槽位表放不进 440px。限高与滚动沿用 .modal 的规则。 */
+.modal.ontology-modal { max-width: 720px; }
+
+.ontology-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.ontology-badge-ok { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.ontology-badge-error { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
+.ontology-why { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+.ontology-counts { font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+.ontology-search {
+  /* 弹窗本身是滚动容器：本体一长、展开几个类之后搜索框就滚出视野了。
+     钉在顶部，筛选器一直在手边。 */
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  margin-bottom: 10px;
+}
+.ontology-search:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+.ontology-warnings {
+  margin: 0 0 10px;
+  padding: 8px 10px 8px 24px;
+  border: 1px dashed var(--line);
+  border-radius: var(--radius);
+  font-size: 11px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.ontology-section { margin-bottom: 12px; }
+.ontology-section h3 { margin: 0 0 6px; font-size: 12px; color: var(--muted); font-weight: 600; }
+.ontology-list { list-style: none; margin: 0; padding: 0; }
+.ontology-list li { border-top: 1px solid var(--line); padding: 5px 0; font-size: 12px; }
+.ontology-list li:first-child { border-top: 0; }
+.ontology-list summary { cursor: pointer; }
+.ontology-label { color: var(--muted); margin-left: 4px; }
+.ontology-desc { margin: 4px 0; color: var(--text); line-height: 1.55; overflow-wrap: anywhere; }
+.ontology-parents { margin: 4px 0; font-size: 11px; color: var(--muted); }
+.ontology-values { margin-top: 4px; font-size: 11px; overflow-wrap: anywhere; }
+.ontology-meta { margin-top: 2px; font-size: 11px; }
+.ontology-values code { margin-right: 6px; }
+.ontology-slots { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 11px; }
+.ontology-slots th { text-align: left; color: var(--muted); font-weight: 500; padding: 2px 6px 2px 0; }
+.ontology-slots td { padding: 2px 6px 2px 0; vertical-align: top; overflow-wrap: anywhere; }
+.ontology-raw { border-top: 1px solid var(--line); padding-top: 8px; }
+.ontology-raw-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.ontology-raw-pre {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  max-height: 260px;
+  overflow: auto;
+  background: var(--bg-soft);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 11px;
+  white-space: pre;
+}

@@ -170,6 +170,11 @@ class Settings:
             raise ValueError("public_url must be an absolute http(s) URL")
         if self.probe_interval < 5:
             raise ValueError("probe_interval must be at least 5 seconds")
+        if int(self.max_card_bytes) < 1:
+            # ``0`` used to mean "no cap" in the fetcher; it is a sentinel now
+            # (``None``), so a zero here has to be refused rather than quietly
+            # switching the AgentCard cap off.
+            raise ValueError("max_card_bytes must be at least 1")
         if self.a2a_timeout <= 0:
             raise ValueError("a2a_timeout must be positive")
         policy = str(self.agent_policy or "").strip().lower()

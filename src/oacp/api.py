@@ -186,6 +186,10 @@ def _sessions(request: Request) -> SessionService:
     return request.app.state.sessions
 
 
+def _ontology(request: Request):
+    return request.app.state.ontology
+
+
 def _client_ip(request: Request) -> str:
     return request.client.host if request.client and request.client.host else "unknown"
 
@@ -240,10 +244,12 @@ def _with_counts(request: Request, items: list[dict[str, Any]]) -> list[dict[str
     sessions = _sessions(request).agent_counts(agent_ids)
     session_fallback: dict[str, Any] = {"sessionCount": 0, "lastSessionAt": None}
     images = _image_inputs(request, agent_ids)
+    ontologies = _ontology_views(request, agent_ids)
     for item in items:
         item.update(counts.get(item["id"], fallback))
         item.update(sessions.get(item["id"], session_fallback))
         item["acceptsImages"] = images.get(item["id"])
+        item["ontology"] = ontologies.get(item["id"], {"state": "absent"})
     return items
 
 
@@ -264,6 +270,26 @@ def _image_inputs(request: Request, agent_ids: list[str]) -> dict[str, bool | No
             list(agent_ids),
         ).fetchall()
     return {row["id"]: cardmod.accepts_images(json_loads(row["card"], {})) for row in rows}
+
+
+def _ontology_views(request: Request, agent_ids: list[str]) -> dict[str, dict[str, Any]]:
+    """What each card declares about its ontology — read from the stored card.
+
+    No network: the declaration is what decides whether the panel shows an
+    entry at all, and listing agents must not fetch two documents per agent.
+    """
+    if not agent_ids:
+        return {}
+    placeholders = ",".join("?" for _ in agent_ids)
+    with request.app.state.db.connect() as connection:
+        rows = connection.execute(
+            f"SELECT id, url, card FROM agents WHERE id IN ({placeholders})",
+            list(agent_ids),
+        ).fetchall()
+    return {
+        row["id"]: cardmod.ontology_sources(json_loads(row["card"], {}), base_url=row["url"] or "")
+        for row in rows
+    }
 
 
 # ---------------------------------------------------------------------- summary
@@ -348,6 +374,7 @@ def get_agent(request: Request, agent_id: str) -> dict[str, Any]:
         "agent": record,
         "interfaces": cardmod.interfaces(card),
         "endpoint": cardmod.pick_endpoint(card),
+        "ontology": cardmod.ontology_sources(card, base_url=str(record.get("url") or "")),
         "stats": counts,
         "tasks": recent["items"],
         "removal": removal_policy(request),
@@ -365,6 +392,58 @@ def refresh_agent(request: Request, agent_id: str) -> dict[str, Any]:
             raise PanelError("agent_retired", status=409, agent_id=agent_id)
         raise PanelError("agent_not_found", status=404, agent_id=agent_id)
     return {"agent": record}
+
+
+@router.get("/agents/{agent_id}/ontology")
+def get_agent_ontology(request: Request, agent_id: str, refresh: bool = False) -> dict[str, Any]:
+    """The ontology an agent declares: each source's status and one model.
+
+    Fetched on demand (the first reader triggers it) and cached; ``refresh=1``
+    ignores the cache. A card that declares nothing answers ``state: absent``
+    rather than 404: "this agent has no ontology" is an answer, not an error.
+    """
+    record = _registry(request).get(agent_id, include_retired=True)
+    if record is None:
+        raise PanelError("agent_not_found", status=404, agent_id=agent_id)
+    if record.get("status") == "retired":
+        # The address this entry lost now belongs to another agent: resolving the
+        # card's relative URLs against it would read *that* agent's document and
+        # file it under this id. Same refusal as `refresh_agent`.
+        raise PanelError("agent_retired", status=409, agent_id=agent_id)
+    result = _ontology(request).describe(agent_id, refresh=refresh)
+    if result is None:
+        raise PanelError("agent_not_found", status=404, agent_id=agent_id)
+    return result
+
+
+@router.get("/agents/{agent_id}/ontology/raw")
+def get_agent_ontology_raw(
+    request: Request,
+    agent_id: str,
+    format: str = Query(default="", max_length=20),
+) -> Response:
+    """The ontology document exactly as the agent served it."""
+    service = _ontology(request)
+    record = _registry(request).get(agent_id, include_retired=True)
+    if record is None:
+        raise PanelError("agent_not_found", status=404, agent_id=agent_id)
+    if record.get("status") == "retired":
+        raise PanelError("agent_retired", status=409, agent_id=agent_id)
+    declaration = service.declaration(agent_id)
+    if declaration is None:
+        raise PanelError("agent_not_found", status=404, agent_id=agent_id)
+    if declaration["state"] != "declared":
+        raise PanelError("ontology_not_declared", status=404, agent_id=agent_id)
+    if format not in {source["format"] for source in declaration["sources"]}:
+        raise PanelError("ontology_format_unknown", status=400, format=format)
+    raw = service.raw(agent_id, format)
+    if raw is None:
+        raise PanelError("ontology_not_declared", status=404, agent_id=agent_id)
+    # A parse failure still has the document it failed on — that is the whole point
+    # of "查看原文". Only a fetch that never produced bytes has nothing to show.
+    if raw["status"] != "ok" and not raw["body"]:
+        raise PanelError("ontology_source_failed", status=502, format=format)
+    return Response(content=raw["body"], media_type="text/plain; charset=utf-8")
 
 
 @router.delete("/agents/{agent_id}", status_code=204)

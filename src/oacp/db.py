@@ -19,7 +19,7 @@ import sqlite3
 from contextlib import contextmanager
 from typing import Iterator
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 
 class MigrationError(RuntimeError):
@@ -159,6 +159,25 @@ CREATE TABLE IF NOT EXISTS session_attachments (
 
 CREATE INDEX IF NOT EXISTS session_attachments_session ON session_attachments (session_id, id);
 CREATE INDEX IF NOT EXISTS session_attachments_message ON session_attachments (message_id, id);
+
+-- Schema 12: the ontology sources an agent's card declares, one row per
+-- (agent, format). ``body`` is the document as received (so the raw view
+-- needs no second fetch) and ``model`` is the normalized classes/slots/enums
+-- the viewer and the assistant both read. A failed fetch is a row too: the
+-- error code is what the panel shows, and ``status`` is what makes it retry.
+CREATE TABLE IF NOT EXISTS agent_ontologies (
+    agent_id    TEXT NOT NULL,
+    format      TEXT NOT NULL,
+    url         TEXT NOT NULL,
+    card_hash   TEXT,
+    sha256      TEXT,
+    fetched_at  TEXT,
+    status      TEXT NOT NULL,
+    error       TEXT,
+    body        TEXT,
+    model       TEXT,
+    PRIMARY KEY (agent_id, format)
+);
 """
 )
 

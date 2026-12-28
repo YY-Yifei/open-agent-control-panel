@@ -649,6 +649,9 @@ class RegistryService:
             if sha256_hex(token) != row["manage_token"]:
                 raise RegistryError(401, "UNAUTHORIZED", "manage token does not match")
             connection.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
+            # The cached ontology documents go with the entry: they are that agent's
+            # documents (fetched with no byte cap), and nothing else ever reads them.
+            connection.execute("DELETE FROM agent_ontologies WHERE agent_id = ?", (agent_id,))
 
     def force_delete(self, agent_id: str, *, client_ip: str = "unknown") -> dict[str, Any]:
         """Delete an entry without asking for its manage token; return the record.
@@ -675,6 +678,7 @@ class RegistryService:
                 raise RegistryError(404, "NOT_FOUND", f"no agent with id {agent_id}")
             removed = self._record(row)
             connection.execute("DELETE FROM agents WHERE id = ?", (agent_id,))
+            connection.execute("DELETE FROM agent_ontologies WHERE agent_id = ?", (agent_id,))
             self._record_registration(
                 connection, client_ip or "unknown", row["host"], iso(), "removed-by-operator"
             )
