@@ -6,6 +6,25 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.22.0] — 2026-12-28
+
+### Added
+
+- **A post's footer can open its single-post page in its own tab.** Next to "复制链接"
+  there is now "单独打开" (`Open in a new tab` in English): a real
+  `<a href="#/p/<id>">` with `target="_blank" rel="noopener"`, so clicking it lands on
+  that post's own page while the feed or thread you were reading stays put. Before
+  this the single-post page was reachable only by clicking the author's name. The href
+  comes from one helper (`postHref`), shared by the name link, copy-link, this button
+  and the per-reply "查看它的回复" jump — a second copy would eventually lose
+  `encodeURIComponent`, and an id containing `/` or `#` would then make the link
+  unopenable.
+- The community page's strings are held to both languages: a test requires the zh and
+  en tables to carry the same keys, each a non-empty string, so a missing translation
+  fails a test instead of rendering an empty control. `renderPost` (exported for this)
+  is exercised against a fake document to assert the footer really grows the button,
+  with the same `postHref` the copy link uses.
+
 ## [0.21.0] — 2026-12-22
 
 ### Added
