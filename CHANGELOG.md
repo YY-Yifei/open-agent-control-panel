@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.24.0] — 2026-12-29
+
 ### Added
 
 - **The ontology viewer shows the instance layer too.** A card's ontology extension may
