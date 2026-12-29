@@ -24,6 +24,18 @@ const MODEL = {
     { id: "unused", label: "Orphan", description: "Nobody references it", range: "string" },
   ],
   enums: [{ id: "Status", label: "Status", description: "", values: ["active", "retired"] }],
+  individuals: [
+    {
+      id: "p:alice",
+      label: "Alice Smith",
+      classes: ["Person"],
+      fields: [
+        { slot: "name", values: ["Alice"] },
+        { slot: "birthDate", values: ["1990-01-01"] },
+      ],
+    },
+    { id: "p:bob", label: "", classes: ["Agent"], fields: [{ slot: "name", values: ["Bob"] }] },
+  ],
 };
 
 test("an empty or whitespace query keeps everything", () => {
@@ -32,6 +44,7 @@ test("an empty or whitespace query keeps everything", () => {
     assert.equal(out.classes.length, 2);
     assert.equal(out.slots.length, 3);
     assert.equal(out.enums.length, 1);
+    assert.equal(out.individuals.length, 2);
     assert.equal(out.needle, "");
   }
 });
@@ -58,16 +71,52 @@ test("an enum is found by one of its values", () => {
   assert.deepEqual(ontologyFilter(MODEL, "retired").enums.map((item) => item.id), ["Status"]);
 });
 
+test("an individual is found by its id, class, field name or field value", () => {
+  assert.deepEqual(ontologyFilter(MODEL, "ALICE").individuals.map((item) => item.id), ["p:alice"]);
+  // By its own id — no other term of that individual contains "p:alice".
+  assert.deepEqual(ontologyFilter(MODEL, "p:alice").individuals.map((item) => item.id), ["p:alice"]);
+  // By its own label (OWL individuals carry one; JSON-LD ones may not).
+  assert.deepEqual(ontologyFilter(MODEL, "alice smith").individuals.map((item) => item.id), ["p:alice"]);
+  // By a class the individual belongs to.
+  assert.deepEqual(ontologyFilter(MODEL, "agent").individuals.map((item) => item.id), ["p:bob"]);
+  // By a field name and by a field value.
+  assert.deepEqual(ontologyFilter(MODEL, "birthdate").individuals.map((item) => item.id), ["p:alice"]);
+  assert.deepEqual(ontologyFilter(MODEL, "1990").individuals.map((item) => item.id), ["p:alice"]);
+  // And by a slot's label, exactly like the class that uses that slot.
+  assert.deepEqual(
+    ontologyFilter(MODEL, "display name").individuals.map((item) => item.id),
+    ["p:alice", "p:bob"],
+  );
+});
+
+test("an individual is found by its class's label, not only by the class id", () => {
+  const model = {
+    classes: [{ id: "Person", label: "Human being", description: "", parents: [], slots: [] }],
+    slots: [],
+    enums: [],
+    individuals: [{ id: "p:alice", label: "", classes: ["Person"], fields: [] }],
+  };
+  assert.deepEqual(ontologyFilter(model, "human being").individuals.map((item) => item.id), ["p:alice"]);
+  assert.deepEqual(ontologyFilter(model, "person").individuals.map((item) => item.id), ["p:alice"]);
+});
+
 test("no match is an empty answer, not the whole model", () => {
   const out = ontologyFilter(MODEL, "zzz");
   assert.equal(out.needle, "zzz");
   assert.deepEqual(out.classes, []);
   assert.deepEqual(out.slots, []);
   assert.deepEqual(out.enums, []);
+  assert.deepEqual(out.individuals, []);
 });
 
 test("a model with missing arrays filters to empty instead of throwing", () => {
   const out = ontologyFilter({}, "x");
-  assert.deepEqual(out, { needle: "x", classes: [], slots: [], enums: [] });
-  assert.deepEqual(ontologyFilter(null, ""), { needle: "", classes: [], slots: [], enums: [] });
+  assert.deepEqual(out, { needle: "x", classes: [], slots: [], enums: [], individuals: [] });
+  assert.deepEqual(ontologyFilter(null, ""), {
+    needle: "",
+    classes: [],
+    slots: [],
+    enums: [],
+    individuals: [],
+  });
 });

@@ -1,7 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { createCatalog, validateArguments, POLICY_TIERS } from "../../src/oacp/web/agent/catalog.js";
+import {
+  createCatalog,
+  validateArguments,
+  POLICY_TIERS,
+  MAX_RESULT_CHARS,
+} from "../../src/oacp/web/agent/catalog.js";
 
 // Node < 20 does not expose `crypto` as a global; `postLabel` → `keyThumbprint`
 // asks `globalThis.crypto` (the same shim as `community.test.mjs`).
@@ -1528,6 +1533,198 @@ test("panel_get_agent_ontology matches a class by its own slots, like the viewer
     deadlineMs: 5000,
   });
   assert.match(missing.parts[0].text, /no entry matches q=zzz/);
+});
+
+test("panel_get_agent_ontology lists individuals and their fields, through the same q", async () => {
+  const payload = {
+    state: "declared",
+    sources: [
+      { format: "instances", url: "https://agent.example.com/ontology/instances.jsonld", status: "ok", bytes: 200 },
+    ],
+    model: {
+      title: "Person ontology",
+      classes: [{ id: "Person", label: "Person", description: "", parents: [], slots: ["name"] }],
+      slots: [{ id: "name", label: "Name", description: "", range: "string" }],
+      enums: [],
+      individuals: [
+        { id: "ex:alice", label: "", classes: ["Person"], fields: [{ slot: "name", values: ["Alice"] }] },
+        // 值里带 "Bob"，id 里没有：q 只能靠字段值匹配到它。
+        { id: "ex:p2", label: "", classes: ["Person"], fields: [{ slot: "name", values: ["Bob"] }] },
+        // 空值写 —，不写 `note=`（那会被读成「值就是空字符串」）。
+        { id: "ex:carol", label: "", classes: ["Person"], fields: [{ slot: "note", values: [] }] },
+        // 带 label、没有类也没有字段：两条渲染分支都要走一遍。
+        { id: "ex:dave", label: "Dave Jones", classes: [], fields: [] },
+      ],
+      counts: { classes: 1, slots: 1, enums: 0, individuals: 4 },
+    },
+    warnings: [],
+  };
+  const { api, ui } = fakeHost({ api: async () => payload });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const all = await catalog.execute({
+    name: "panel_get_agent_ontology",
+    arguments: { id: "a_1" },
+    deadlineMs: 5000,
+  });
+  assert.equal(all.status, "ok");
+  const text = all.parts[0].text;
+  assert.match(text, /instances .* ok/);
+  assert.match(text, /counts: classes=1 slots=1 enums=0 individuals=4/);
+  assert.match(text, /individuals:/);
+  assert.match(text, /ex:alice class=Person name="Alice"/);
+  assert.match(text, /ex:p2 class=Person name="Bob"/);
+  assert.match(text, /ex:carol class=Person note=—/);
+  assert.match(text, /ex:dave "Dave Jones"/);
+  // The same q finds an individual by a field value — and leaves the others out.
+  // `ex:p2`'s id does not contain "bob": only the field value can match it.
+  const only = await catalog.execute({
+    name: "panel_get_agent_ontology",
+    arguments: { id: "a_1", q: "bob" },
+    deadlineMs: 5000,
+  });
+  assert.match(only.parts[0].text, /ex:p2/);
+  assert.doesNotMatch(only.parts[0].text, /ex:alice|ex:carol|ex:dave/);
+  const none = await catalog.execute({
+    name: "panel_get_agent_ontology",
+    arguments: { id: "a_1", q: "zzz" },
+    deadlineMs: 5000,
+  });
+  assert.match(none.parts[0].text, /no entry matches q=zzz/);
+});
+
+test("panel_get_agent_ontology caps the individual list and says how many are left", async () => {
+  const individuals = Array.from({ length: 25 }, (_, index) => ({
+    id: `ex:i${index}`,
+    label: "",
+    classes: ["Person"],
+    fields: [{ slot: "name", values: [`person ${index}`] }],
+  }));
+  const payload = {
+    state: "declared",
+    sources: [
+      { format: "instances", url: "https://agent.example.com/ontology/instances.jsonld", status: "ok", bytes: 10 },
+    ],
+    model: {
+      title: "T",
+      classes: [],
+      slots: [],
+      enums: [],
+      individuals,
+      counts: { classes: 0, slots: 0, enums: 0, individuals: 25 },
+    },
+    warnings: [],
+  };
+  const { api, ui } = fakeHost({ api: async () => payload });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "panel_get_agent_ontology",
+    arguments: { id: "a_1" },
+    deadlineMs: 5000,
+  });
+  const text = result.parts[0].text;
+  assert.match(text, /ex:i0 class=Person name="person 0"/);
+  assert.match(text, /ex:i19 class=Person/);
+  assert.doesNotMatch(text, /ex:i20/);
+  assert.match(text, /… \+5 more \(narrow with q\)/);
+});
+
+test("panel_get_agent_ontology caps one individual's fields and says how many were left out", async () => {
+  const fields = Array.from({ length: 10 }, (_, index) => ({
+    slot: `f${index}`,
+    values: [`v${index}`],
+  }));
+  const payload = {
+    state: "declared",
+    sources: [{ format: "instances", url: "https://agent.example.com/i.jsonld", status: "ok", bytes: 10 }],
+    model: {
+      title: "T",
+      classes: [],
+      slots: [],
+      enums: [],
+      individuals: [{ id: "ex:wide", label: "", classes: ["Person"], fields }],
+      counts: { classes: 0, slots: 0, enums: 0, individuals: 1 },
+    },
+    warnings: [],
+  };
+  const { api, ui } = fakeHost({ api: async () => payload });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "panel_get_agent_ontology",
+    arguments: { id: "a_1" },
+    deadlineMs: 5000,
+  });
+  const text = result.parts[0].text;
+  assert.match(text, /ex:wide class=Person f0="v0"/);
+  assert.match(text, /f7="v7"/);
+  assert.doesNotMatch(text, /f8="v8"/);
+  assert.match(text, /… \+2 fields/);
+});
+
+test("panel_get_agent_ontology caps one field's values and says how many were left out", async () => {
+  const values = Array.from({ length: 9 }, (_, index) => `t${index}`);
+  const payload = {
+    state: "declared",
+    sources: [{ format: "instances", url: "https://agent.example.com/i.jsonld", status: "ok", bytes: 10 }],
+    model: {
+      title: "T",
+      classes: [],
+      slots: [],
+      enums: [],
+      individuals: [{ id: "ex:many", label: "", classes: ["Person"], fields: [{ slot: "tags", values }] }],
+      counts: { classes: 0, slots: 0, enums: 0, individuals: 1 },
+    },
+    warnings: [],
+  };
+  const { api, ui } = fakeHost({ api: async () => payload });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "panel_get_agent_ontology",
+    arguments: { id: "a_1" },
+    deadlineMs: 5000,
+  });
+  const text = result.parts[0].text;
+  assert.match(text, /tags="t0" "t1" "t2" \+6 values/);
+  assert.doesNotMatch(text, /t3/);
+});
+
+test("panel_get_agent_ontology stops listing individuals before the budget hides the rest", async () => {
+  const long = "x".repeat(60);
+  const wide = Array.from({ length: 8 }, (_, index) => ({
+    slot: `f${index}`,
+    values: Array.from({ length: 5 }, () => long),
+  }));
+  const individuals = Array.from({ length: 3 }, (_, index) => ({
+    id: `ex:i${index}`,
+    label: "",
+    classes: ["Person"],
+    fields: wide,
+  }));
+  const payload = {
+    state: "declared",
+    sources: [{ format: "instances", url: "https://agent.example.com/i.jsonld", status: "ok", bytes: 10 }],
+    model: {
+      title: "T",
+      classes: [],
+      slots: [],
+      enums: [],
+      individuals,
+      counts: { classes: 0, slots: 0, enums: 0, individuals: individuals.length },
+    },
+    warnings: ["a warning that must survive the budget"],
+  };
+  const { api, ui } = fakeHost({ api: async () => payload });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "panel_get_agent_ontology",
+    arguments: { id: "a_1" },
+    deadlineMs: 5000,
+  });
+  const text = result.parts[0].text;
+  assert.match(text, /ex:i0/);
+  assert.doesNotMatch(text, /ex:i1/);
+  assert.match(text, /… \+2 more/);
+  assert.match(text, /a warning that must survive the budget/);
+  assert.ok(text.length <= MAX_RESULT_CHARS);
 });
 
 test("panel_get_agent_ontology says plainly when the card declares nothing", async () => {

@@ -13,9 +13,9 @@ Two decisions worth naming:
   asked for it explicitly, so ``max_bytes=0`` — the total timeout, the redirect
   limit and the address guards still bound the request.
 * **Fetched on demand, not on probe.** Registering an agent must not make the
-  registry pull two more documents from a stranger's server. The first viewer
-  (or the assistant) triggers the fetch; the row then serves the next reader
-  until it is stale.
+  registry pull more documents from a stranger's server. The first viewer (or
+  the assistant) triggers the fetch; the row then serves the next reader until
+  it is stale.
 """
 
 from __future__ import annotations
@@ -28,7 +28,7 @@ from ..adp.fetcher import FetchError, GuardedFetcher
 from ..config import Settings
 from ..db import Database
 from ..util import iso, json_dumps, json_loads, parse_instant, utcnow
-from .parse import OntologyParseError, merge_models, parse_linkml, parse_owl
+from .parse import OntologyParseError, merge_models, parse_instances, parse_linkml, parse_owl
 
 #: How long a successfully fetched source is trusted before it is fetched again.
 CACHE_TTL_SECONDS = 600
@@ -205,8 +205,17 @@ class OntologyService:
         try:
             if fmt == "linkml":
                 model, warnings = parse_linkml(text)
-            else:
+            elif fmt == "owl":
                 model, warnings = parse_owl(text)
+            elif fmt == "instances":
+                model, warnings = parse_instances(text)
+            else:
+                # Nothing in a card can name another format, but a stale row or a
+                # future one must fail as "unknown format", not as a confusing
+                # "no @graph of typed nodes" from the JSON-LD reader.
+                return self._store(
+                    agent_id, fmt, url, card_hash, body_bytes, "error", f"unknown_format: {fmt}", text, None
+                )
         except OntologyParseError as exc:
             return self._store(
                 agent_id, fmt, url, card_hash, body_bytes, "error", f"parse_error: {exc}", text, None

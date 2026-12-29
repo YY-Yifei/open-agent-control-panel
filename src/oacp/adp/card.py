@@ -297,17 +297,18 @@ def _is_image_mode(mode: str) -> bool:
 ONTOLOGY_EXTENSION_URI = (
     "https://github.com/YY-Yifei/open-agent-control-panel/extensions/ontology/v1"
 )
-ONTOLOGY_FORMATS = ("linkml", "owl")
+ONTOLOGY_FORMATS = ("linkml", "owl", "instances")
 
 
 def ontology_sources(card: Any, *, base_url: str = "") -> dict[str, Any]:
     """The ontology sources this card declares: ``absent`` or ``declared``.
 
     The declaration is an A2A extension (``capabilities.extensions[]``) whose
-    ``params`` names up to two documents: ``linkml`` (YAML) and ``owl`` (TTL).
-    Both are optional and at least one is needed — a card that names neither has
-    no ontology as far as the panel is concerned, and the UI then shows no entry
-    at all rather than a button opening an empty page.
+    ``params`` names up to three documents: ``linkml`` (YAML — the shape),
+    ``owl`` (TTL — the axioms) and ``instances`` (JSON-LD — the individuals).
+    All are optional and at least one is needed — a card that names none has no
+    ontology as far as the panel is concerned, and the UI then shows no entry at
+    all rather than a button opening an empty page.
 
     Relative URLs resolve against ``base_url`` (the address the card was fetched
     from), because an agent living under a path writes ``ontology/schema.yaml``

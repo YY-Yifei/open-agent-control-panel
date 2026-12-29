@@ -11,6 +11,8 @@ Three things are pinned here, and they are the three that would silently rot:
 
 from __future__ import annotations
 
+import json
+
 import httpx
 import pytest
 
@@ -19,12 +21,20 @@ from oacp.adp import card as cardmod
 from oacp.adp.fetcher import Document, FetchError, GuardedFetcher
 from oacp.app import create_app
 from oacp.config import Settings
-from oacp.ontology import OntologyParseError, parse_linkml, parse_owl
+from oacp.ontology import (
+    OntologyParseError,
+    merge_models,
+    parse_instances,
+    parse_linkml,
+    parse_owl,
+)
+from oacp.ontology.parse import _instance_values
 from oacp.ontology.turtle import TurtleError, parse_turtle
 
 CARD_URL = "https://agent.example.com/.well-known/agent-card.json"
 LINKML_URL = "https://agent.example.com/ontology/schema.yaml"
 OWL_URL = "https://agent.example.com/ontology/ontology.ttl"
+INSTANCES_URL = "https://agent.example.com/ontology/instances.jsonld"
 
 LINKML = """
 id: https://example.org/person
@@ -90,6 +100,25 @@ ex:Status a owl:Class ;
     rdfs:label "Status" ;
     owl:oneOf ( ex:active ex:retired ) .
 """
+
+
+INSTANCES = json.dumps(
+    {
+        "@context": {"@vocab": "https://example.org/onto#", "ex": "https://example.org/onto#"},
+        "@graph": [
+            {
+                "@id": "ex:alice",
+                "@type": "Person",
+                "name": "Alice",
+                "age": 42,
+                "active": True,
+                "tag": ["a", "b"],
+                "friend": {"@id": "ex:bob"},
+            },
+            {"@id": "ex:bob", "@type": "Person", "name": "Bob"},
+        ],
+    }
+)
 
 
 def ontology_card(**params) -> dict:
@@ -161,6 +190,19 @@ def test_a_card_declares_both_sources() -> None:
     ]
 
 
+def test_a_card_declares_the_instances_source_too() -> None:
+    declaration = cardmod.ontology_sources(
+        ontology_card(instances="ontology/instances.jsonld"), base_url=CARD_URL
+    )
+    assert declaration["sources"] == [
+        {
+            "format": "instances",
+            "url": "https://agent.example.com/.well-known/ontology/instances.jsonld",
+            "problem": "",
+        }
+    ]
+
+
 def test_relative_urls_resolve_against_the_card_address() -> None:
     declaration = cardmod.ontology_sources(
         ontology_card(linkml="ontology/schema.yaml"), base_url=CARD_URL
@@ -200,7 +242,7 @@ def test_linkml_normalizes_classes_slots_and_enums() -> None:
     assert model["enums"] == [
         {"id": "Status", "label": "Status", "description": "", "values": ["active", "retired"]}
     ]
-    assert model["counts"] == {"classes": 2, "slots": 3, "enums": 1}
+    assert model["counts"] == {"classes": 2, "slots": 3, "enums": 1, "individuals": 0}
     assert warnings == []
 
 
@@ -257,10 +299,200 @@ def test_turtle_reads_lists_literals_and_blank_nodes() -> None:
     assert any(term.kind == "bnode" for _, _, term in triples)
 
 
+def test_owl_lists_the_individuals_typed_by_a_class() -> None:
+    text = OWL + """
+ex:alice a ex:Person ;
+    rdfs:label "Alice" ;
+    ex:name "Alice" ;
+    ex:knows ex:bob ;
+    ex:hasAddress [ ex:street "Main" ] .
+ex:bob a ex:Person .
+"""
+    model, warnings = parse_owl(text)
+    people = {item["id"]: item for item in model["individuals"]}
+    assert set(people) == {"alice", "bob"}
+    assert people["alice"]["classes"] == ["Person"]
+    assert people["alice"]["label"] == "Alice"
+    # A blank node is an OWL structure, not a field value: no empty `hasAddress` row.
+    assert people["alice"]["fields"] == [
+        {"slot": "name", "values": ["Alice"]},
+        {"slot": "knows", "values": ["bob"]},
+    ]
+    assert model["counts"]["classes"] == 2  # a class declaration is not an individual
+    assert warnings == []
+
+
+def test_owl_does_not_list_a_vocabulary_declaration_as_an_individual() -> None:
+    # A term that is itself vocabulary is not an instance of anything — even when
+    # it carries a non-builtin type as well (`skos:Concept` says what kind of
+    # term it is, not what it instantiates).
+    text = (
+        OWL
+        + '@prefix skos: <http://www.w3.org/2004/02/skos/core#> .\n'
+        'ex:Person a owl:Class, skos:Concept .\n'
+        'ex:name a owl:DatatypeProperty, skos:Concept .\n'
+        'ex:alice a ex:Person ;\n'
+        '    ex:name "Alice" .\n'
+    )
+    model, warnings = parse_owl(text)
+    assert [item["id"] for item in model["individuals"]] == ["alice"]
+    assert model["counts"] == {"classes": 2, "slots": 1, "enums": 1, "individuals": 1}
+    assert warnings == []
+
+
 def test_turtle_rejects_an_undeclared_prefix() -> None:
     with pytest.raises(TurtleError) as caught:
         parse_turtle("ex:Person a <http://www.w3.org/2002/07/owl#Class> .\n")
     assert "unknown prefix" in str(caught.value)
+
+
+# -------------------------------------------------------------------- JSON-LD
+
+
+def test_instances_normalize_individuals_and_their_fields() -> None:
+    # A CURIE id keeps its slash: `o3:memory/1` must not collapse to `1`.
+    model, warnings = parse_instances(INSTANCES)
+    assert warnings == []
+    people = {item["id"]: item for item in model["individuals"]}
+    assert people["ex:alice"]["classes"] == ["Person"]
+    assert people["ex:alice"]["fields"] == [
+        {"slot": "name", "values": ["Alice"]},
+        {"slot": "age", "values": ["42"]},
+        {"slot": "active", "values": ["true"]},
+        {"slot": "tag", "values": ["a", "b"]},
+        {"slot": "friend", "values": ["ex:bob"]},
+    ]
+    assert model["counts"] == {"classes": 0, "slots": 0, "enums": 0, "individuals": 2}
+
+
+def test_instances_flatten_typed_values_and_keep_nested_objects() -> None:
+    text = json.dumps(
+        {
+            "@graph": [
+                {
+                    "@id": "ex:1",
+                    "@type": ["Person", "Agent"],
+                    "name": {"@value": "Alice"},
+                    "tags": {"@list": ["a", "b"]},
+                    "stats": {"events": 3},
+                }
+            ]
+        }
+    )
+    model, _ = parse_instances(text)
+    person = model["individuals"][0]
+    assert person["classes"] == ["Person", "Agent"]
+    fields = {field["slot"]: field["values"] for field in person["fields"]}
+    assert fields["name"] == ["Alice"]
+    assert fields["tags"] == ["a", "b"]
+    assert fields["stats"] == ['{"events": 3}']
+
+
+def test_instances_skip_nodes_without_id_or_type_and_say_how_many() -> None:
+    text = json.dumps({"@graph": [{"@id": "ex:1"}, {"@type": "A"}, "not a node"]})
+    model, warnings = parse_instances(text)
+    assert model["individuals"] == []
+    assert any("3 node(s) without a usable @id/@type" in warning for warning in warnings)
+
+
+def test_instances_read_a_graph_that_holds_one_node_object() -> None:
+    text = json.dumps({"@graph": {"@id": "ex:1", "@type": "Person", "name": "Alice"}})
+    model, warnings = parse_instances(text)
+    assert warnings == []
+    assert [item["id"] for item in model["individuals"]] == ["ex:1"]
+    assert model["individuals"][0]["fields"] == [{"slot": "name", "values": ["Alice"]}]
+
+
+def test_instances_skip_builtin_types_like_parse_owl() -> None:
+    # owl:NamedIndividual says 'this is an individual' without saying of what:
+    # it is neither a class to show nor enough to list the node at all.
+    text = json.dumps(
+        {
+            "@graph": [
+                {"@id": "ex:bare", "@type": "owl:NamedIndividual"},
+                {
+                    "@id": "ex:alice",
+                    "@type": ["Person", "http://www.w3.org/2002/07/owl#NamedIndividual"],
+                },
+            ]
+        }
+    )
+    model, warnings = parse_instances(text)
+    assert [item["id"] for item in model["individuals"]] == ["ex:alice"]
+    assert model["individuals"][0]["classes"] == ["Person"]
+    assert any("1 node(s) without a usable @id/@type" in warning for warning in warnings)
+
+
+def test_instances_refuse_a_document_that_is_not_a_node_graph() -> None:
+    with pytest.raises(OntologyParseError):
+        parse_instances('{"hello": "world"}')
+
+
+def test_an_empty_instance_graph_is_readable_with_a_warning_not_a_parse_error() -> None:
+    for text in ('{"@graph": []}', "[]"):
+        model, warnings = parse_instances(text)
+        assert model["individuals"] == []
+        assert any("no typed individual nodes" in warning for warning in warnings)
+
+
+def test_a_deeply_nested_object_becomes_a_placeholder_instead_of_a_500() -> None:
+    deep: dict = {"leaf": 1}
+    for _ in range(5000):
+        deep = {"a": deep}
+    out: list[str] = []
+    _instance_values(deep, out)
+    assert out == ["[object nested too deeply to show]"]
+
+
+def test_instances_report_where_the_json_broke() -> None:
+    with pytest.raises(OntologyParseError) as caught:
+        parse_instances('{"@graph": [')
+    assert "line" in str(caught.value)
+
+
+def test_instances_refuse_json_nested_too_deep_to_read() -> None:
+    # A RecursionError is not a JSONDecodeError; it must still be a parse error,
+    # or the route answers 500 instead of storing an error row.
+    with pytest.raises(OntologyParseError):
+        parse_instances("[" * 5000 + "]" * 5000)
+
+
+def test_instances_refuse_a_bare_value_error_from_the_json_reader() -> None:
+    # A >4300-digit integer literal trips the int string-conversion limit: the
+    # decoder raises a bare ValueError, which must not escape as a 500 either.
+    with pytest.raises(OntologyParseError):
+        parse_instances('{"@graph": [{"@id": "ex:1", "@type": "A", "n": ' + "9" * 5000 + "}]}")
+
+
+def test_a_full_iri_id_is_localized_so_owl_and_instances_merge() -> None:
+    instances, _ = parse_instances(
+        json.dumps({"@graph": [{"@id": "https://example.org/onto#alice", "@type": "Person"}]})
+    )
+    owl, _ = parse_owl(OWL + "\nex:alice a ex:Person .\n")
+    merged, _ = merge_models([("owl", owl), ("instances", instances)])
+    assert [item["id"] for item in merged["individuals"]] == ["alice"]
+
+
+def test_instances_clean_a_lone_surrogate_so_it_can_be_stored() -> None:
+    text = '{"@graph": [{"@id": "ex:1", "@type": "A", "note": "\\ud83d"}]}'
+    model, _ = parse_instances(text)
+    value = model["individuals"][0]["fields"][0]["values"][0]
+    value.encode("utf-8")  # a lone surrogate would raise UnicodeEncodeError here
+
+
+def test_merge_keeps_one_individual_and_adds_the_fields_it_lacked() -> None:
+    left, _ = parse_instances('{"@graph": [{"@id": "ex:1", "@type": "Person", "name": "Alice"}]}')
+    right, _ = parse_instances(
+        '{"@graph": [{"@id": "ex:1", "@type": "Agent", "name": "Other", "age": 42}]}'
+    )
+    merged, _ = merge_models([("instances", left), ("owl", right)])
+    assert merged["counts"]["individuals"] == 1
+    person = merged["individuals"][0]
+    assert person["classes"] == ["Person", "Agent"]
+    assert person["fields"] == [
+        {"slot": "name", "values": ["Alice"]},  # the first source wins
+        {"slot": "age", "values": ["42"]},
+    ]
 
 
 # ----------------------------------------------------------------------- service
@@ -295,6 +527,38 @@ def test_describe_fetches_parses_and_caches(client, fetcher) -> None:
     # refresh=1 goes back to the origin.
     client.get(f"/api/panel/agents/{agent_id}/ontology?refresh=1")
     assert len(bytes_fetcher.calls) == 4
+
+
+def test_an_unknown_format_is_an_error_row_and_never_parsed_as_json_ld(client, fetcher) -> None:
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    service = client.app.state.ontology
+    service._fetcher = FakeBytesFetcher({LINKML_URL: LINKML.encode("utf-8")})
+    row = service._fetch_source(agent_id, "turtle", LINKML_URL, "")
+    assert row["status"] == "error"
+    assert row["error"].startswith("unknown_format")
+    assert row["model"] is None
+
+
+def test_the_instances_source_is_fetched_parsed_and_served_as_raw(client, fetcher) -> None:
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL, instances=INSTANCES_URL))
+    bytes_fetcher = FakeBytesFetcher(
+        {LINKML_URL: LINKML.encode("utf-8"), INSTANCES_URL: INSTANCES.encode("utf-8")}
+    )
+    client.app.state.ontology._fetcher = bytes_fetcher
+
+    payload = client.get(f"/api/panel/agents/{agent_id}/ontology").json()
+    assert [source["format"] for source in payload["sources"]] == ["linkml", "instances"]
+    assert all(source["status"] == "ok" for source in payload["sources"])
+    model = payload["model"]
+    # One model: the shape from LinkML, the individuals from JSON-LD.
+    assert model["counts"] == {"classes": 2, "slots": 3, "enums": 1, "individuals": 2}
+    alice = next(item for item in model["individuals"] if item["id"] == "ex:alice")
+    assert alice["classes"] == ["Person"]
+    assert {"slot": "name", "values": ["Alice"]} in alice["fields"]
+
+    raw = client.get(f"/api/panel/agents/{agent_id}/ontology/raw?format=instances")
+    assert raw.status_code == 200
+    assert raw.text == INSTANCES
 
 
 def test_a_failed_source_is_an_error_row_and_the_other_still_shows(client, fetcher) -> None:

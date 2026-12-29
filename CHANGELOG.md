@@ -6,6 +6,19 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The ontology viewer shows the instance layer too.** A card's ontology extension may
+  now name a third source, `instances` (JSON-LD `@graph`), next to `linkml` and `owl`:
+  the individuals (the ABox) beside the classes, slots and enums (the TBox). It is
+  fetched on demand through the same guarded fetcher, cached and parsed into the same
+  normalized model — each node's `@id` is the individual, `@type` its class(es), every
+  other key a field — and the viewer grows an "实例 / Individuals" section listing each
+  individual with its class and its fields (the search box finds them by id, class,
+  field name or field value). An OWL document that carries individuals (`ex:alice a
+  ex:Person`) feeds the same list. `panel_get_agent_ontology` prints them too (and its
+  `counts:` line now carries `individuals=`), still through the one shared filter.
+
 ## [0.23.0] — 2026-12-28
 
 ### Added

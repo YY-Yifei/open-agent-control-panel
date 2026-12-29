@@ -222,6 +222,9 @@ stateless 下每轮必须自带 `history`。存浏览器，后端零改动，**v
 > 用的，助手也要能用」；代价与抵法见 §4.3。
 > 2026-12-28 增补 `panel_get_agent_ontology`（read 档，读智能体声明的本体），故为 34
 > 声明；`ui_open` 的 `kind` 同时多了一个 `ontology`（把用户带到本体查看器）。
+> 2026-12-29 同一能力多读一层：卡片扩展 params 多认一个 `instances`（JSON-LD 实例图），
+> 查看器与 `panel_get_agent_ontology` 一起显示**实例层**（个体及其字段）—— 仍是 read 档，
+> 仍是同一个工具、同一个过滤器（`web/ontology.js`），声明数不变（34）。
 
 ### 4.1 前端原生（13 个：12 read + 1 act）—— 只有浏览器能做
 
@@ -265,7 +268,7 @@ police 的一直是「**会不会动数据**」，不是「会不会动像素」
 | `panel_search(q, scope)` | `GET /search`（**新增，只读**） | read |
 | `panel_list_agents(q, status, limit)` | `GET /agents` | read |
 | `panel_get_agent(id)` | `GET /agents/{id}` | read |
-| `panel_get_agent_ontology(id, q?)` | `GET /agents/{id}/ontology` | read |
+| `panel_get_agent_ontology(id, q?)` | `GET /agents/{id}/ontology`（定义层 + 实例层） | read |
 | `panel_list_sessions(agent_id, limit)` | `GET /sessions` | read |
 | `panel_get_session(id, limit)` | `GET /sessions/{id}` | read |
 | `panel_list_tasks(state, limit)` | `GET /tasks` | read |

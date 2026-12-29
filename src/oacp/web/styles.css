@@ -1831,6 +1831,9 @@ body.resizing {
 .ontology-slots { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 11px; }
 .ontology-slots th { text-align: left; color: var(--muted); font-weight: 500; padding: 2px 6px 2px 0; }
 .ontology-slots td { padding: 2px 6px 2px 0; vertical-align: top; overflow-wrap: anywhere; }
+/* 个体的字段值可能是整段文字（一条记忆的 content）：原样换行，不撑破表格。
+   多值之间的间隔来自 app.js 的 join(" ") —— 只留这一处，不另加边距。 */
+.ontology-value { white-space: pre-wrap; overflow-wrap: anywhere; }
 .ontology-raw { border-top: 1px solid var(--line); padding-top: 8px; }
 .ontology-raw-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .ontology-raw-pre {

@@ -121,8 +121,8 @@ TEXTS: dict[str, dict[str, str]] = {
         "en": "agent {agent_id} declares no ontology data source",
     },
     "ontology_format_unknown": {
-        "zh": "这个智能体没有声明格式为 {format} 的本体（只认 linkml / owl）",
-        "en": "this agent declared no ontology of format {format} (linkml or owl)",
+        "zh": "这个智能体没有声明格式为 {format} 的本体（只认 linkml / owl / instances）",
+        "en": "this agent declared no ontology of format {format} (linkml, owl or instances)",
     },
     "ontology_source_failed": {
         "zh": "这个智能体的 {format} 本体源没有取回来；打开本体查看器看具体原因",

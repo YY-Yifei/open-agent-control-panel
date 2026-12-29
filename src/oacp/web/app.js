@@ -202,17 +202,20 @@ const DICT = {
     "ontology": "本体",
     "ontology.title": "智能体本体",
     "ontology.loading": "正在读取本体…",
-    "ontology.search": "搜索类、槽位、枚举",
+    "ontology.search": "搜索类、槽位、枚举、实例",
     "ontology.noMatch": "没有匹配的条目",
     "ontology.classes": "类",
     "ontology.slots": "槽位",
     "ontology.enums": "枚举",
+    "ontology.individuals": "实例",
+    "ontology.fields": "字段",
+    "ontology.value": "值",
     "ontology.description": "描述",
     "ontology.range": "范围",
     "ontology.parents": "父类",
     "ontology.required": "必填",
     "ontology.multivalued": "多值",
-    "ontology.counts": "{classes} 个类 · {slots} 个槽位 · {enums} 个枚举",
+    "ontology.counts": "{classes} 个类 · {slots} 个槽位 · {enums} 个枚举 · {individuals} 个实例",
     "ontology.raw": "查看原文",
     "ontology.rawLoading": "正在读取原文…",
     "ontology.refresh": "刷新",
@@ -225,6 +228,7 @@ const DICT = {
     "ontology.failed": "读不出本体：{detail}",
     "ontology.source.linkml": "LinkML",
     "ontology.source.owl": "OWL",
+    "ontology.source.instances": "JSON-LD",
     "ontology.source.ok": "已取回",
     "ontology.source.error": "取不到",
     "ontology.source.bad_url": "地址不是 http(s) URL",
@@ -233,6 +237,10 @@ const DICT = {
     "ontology.source.tls_invalid": "TLS 证书无效",
     "ontology.source.parse_error": "解析失败：{detail}",
     "ontology.source.empty": "文件是空的",
+    "ontology.moreIndividuals": "只列出前 {shown} 条，还有 {more} 条未列出 —— 用上面的搜索缩小范围",
+    "ontology.moreFields": "还有 {more} 个字段未列出（完整内容见「查看原文」）",
+    "ontology.moreValues": "（还有 {more} 个值未列出）",
+    "ontology.valueTruncated": "（共 {n} 字符，完整内容见「查看原文」）",
 
     "time.just": "刚刚",
     "time.minutes": "{n} 分钟前",
@@ -459,17 +467,20 @@ const DICT = {
     "ontology": "Ontology",
     "ontology.title": "Agent ontology",
     "ontology.loading": "Loading the ontology…",
-    "ontology.search": "Search classes, slots, enums",
+    "ontology.search": "Search classes, slots, enums, individuals",
     "ontology.noMatch": "Nothing matches",
     "ontology.classes": "Classes",
     "ontology.slots": "Slots",
     "ontology.enums": "Enums",
+    "ontology.individuals": "Individuals",
+    "ontology.fields": "Field",
+    "ontology.value": "Value",
     "ontology.description": "Description",
     "ontology.range": "Range",
     "ontology.parents": "Parents",
     "ontology.required": "required",
     "ontology.multivalued": "multivalued",
-    "ontology.counts": "{classes} classes · {slots} slots · {enums} enums",
+    "ontology.counts": "{classes} classes · {slots} slots · {enums} enums · {individuals} individuals",
     "ontology.raw": "View source",
     "ontology.rawLoading": "Loading the document…",
     "ontology.refresh": "Refresh",
@@ -482,6 +493,7 @@ const DICT = {
     "ontology.failed": "Could not read the ontology: {detail}",
     "ontology.source.linkml": "LinkML",
     "ontology.source.owl": "OWL",
+    "ontology.source.instances": "JSON-LD",
     "ontology.source.ok": "fetched",
     "ontology.source.error": "failed",
     "ontology.source.bad_url": "the URL is not http(s)",
@@ -490,6 +502,10 @@ const DICT = {
     "ontology.source.tls_invalid": "the TLS certificate is not valid",
     "ontology.source.parse_error": "could not parse: {detail}",
     "ontology.source.empty": "the document is empty",
+    "ontology.moreIndividuals": "Showing the first {shown}; {more} more are not listed — narrow it with the search above",
+    "ontology.moreFields": "{more} more fields are not listed (the whole document is under \"View source\")",
+    "ontology.moreValues": "({more} more values are not listed)",
+    "ontology.valueTruncated": "({n} chars — the whole document is under \"View source\")",
 
     "time.just": "just now",
     "time.minutes": "{n} min ago",
@@ -2626,6 +2642,8 @@ function openInfoDialog() {
 //: 当前查看器的那一份（agent id + 数据 + 搜索词）。刷新、原文、搜索都从它出发 ——
 //: 三个入口各存一份，改写其中一个就会留下一个看不见的旧值。
 let ontologyView = null;
+//: 搜索框的防抖定时器（模块级：重画整页时要能撤掉上一次还没触发的回调）。
+let ontologySearchTimer = 0;
 //: 每次读本体 / 读原文都领一个新号。两次请求乱序回来时，只有最新那一号许写
 //: 界面 —— 否则一个慢的旧请求会把新请求的结果盖掉（刷新按钮尤其容易连点）。
 let ontologySeq = 0;
@@ -2633,13 +2651,21 @@ let ontologyRawSeq = 0;
 
 function ontologyModel(data) {
   const model = (data && data.model) || {};
+  const counts = model.counts || {};
   return {
     title: model.title || "",
     description: model.description || "",
     classes: Array.isArray(model.classes) ? model.classes : [],
     slots: Array.isArray(model.slots) ? model.slots : [],
     enums: Array.isArray(model.enums) ? model.enums : [],
-    counts: model.counts || { classes: 0, slots: 0, enums: 0 },
+    individuals: Array.isArray(model.individuals) ? model.individuals : [],
+    // 四个数一起给默认值：少一个就会把 `{individuals}` 印成 "undefined"。
+    counts: {
+      classes: counts.classes || 0,
+      slots: counts.slots || 0,
+      enums: counts.enums || 0,
+      individuals: counts.individuals || 0,
+    },
   };
 }
 
@@ -2693,6 +2719,91 @@ function ontologyEnumHtml(item) {
   </li>`;
 }
 
+//: 字段值最长画多少字符。实例图里的值可能是整段文字（一条记忆的 content），
+//: 全量画进 DOM、每次击键再重建会卡 —— 截断并如实说出总长度，全文在「查看原文」里。
+const ONTOLOGY_VALUE_CHARS = 300;
+
+function ontologyValueHtml(value) {
+  const text = String(value === null || value === undefined ? "" : value);
+  // 空串不是「没有值」，但也不能画成一个空白 span（工具那边写成 note=""）；
+  // 画 — 才和上方「空值写 —」同一把尺子。
+  if (!text) return `<span class="muted">—</span>`;
+  if (text.length <= ONTOLOGY_VALUE_CHARS) {
+    return `<span class="ontology-value">${esc(text)}</span>`;
+  }
+  let head = text.slice(0, ONTOLOGY_VALUE_CHARS);
+  // 别把代理对切成半个：半个代理对在页面上就是一个「�」。
+  const last = head.charCodeAt(head.length - 1);
+  if (last >= 0xd800 && last <= 0xdbff) head = head.slice(0, -1);
+  return `<span class="ontology-value">${esc(head)}…</span>
+    <span class="ontology-more muted">${esc(t("ontology.valueTruncated", { n: text.length }))}</span>`;
+}
+
+//: 一条个体最多画多少字段、每个字段最多画多少个值。JSON-LD 的数组 / @list 会
+//: 全部摊平进 field.values —— 一条个体几十个字段、每个字段上百个值，每次击键
+//: （paintOntology 整段重建）都画进 DOM 会卡，与上面「上限 + 如实说出省略」同理。
+const ONTOLOGY_FIELD_LIMIT = 20;
+const ONTOLOGY_FIELD_VALUE_LIMIT = 5;
+
+function ontologyIndividualHtml(item, slotById, classById) {
+  // 类名也带上类标签（与槽位标签同一把尺子）：搜索按标签命中时，行里要看得见它。
+  const classes = (item.classes || [])
+    .map((name) => {
+      const cls = classById && classById.get(name);
+      const label =
+        cls && cls.label && cls.label !== name
+          ? ` <span class="ontology-label">${esc(cls.label)}</span>`
+          : "";
+      return `<code>${esc(name)}</code>${label}`;
+    })
+    .join(" ");
+  const allFields = item.fields || [];
+  const shownFields = allFields.slice(0, ONTOLOGY_FIELD_LIMIT);
+  const rows = shownFields.map((field) => {
+    const allValues = field.values || [];
+    const shownValues = allValues.slice(0, ONTOLOGY_FIELD_VALUE_LIMIT);
+    const moreValues =
+      allValues.length > shownValues.length
+        ? ` <span class="ontology-more muted">${esc(
+            t("ontology.moreValues", { more: allValues.length - shownValues.length }),
+          )}</span>`
+        : "";
+    const values = shownValues.length
+      ? shownValues.map(ontologyValueHtml).join(" ") + moreValues
+      : `<span class="muted">—</span>`;
+    // 槽位标签也画出来（与类的槽位表同一把尺子）：搜索是按标签命中的，
+    // 只画 id 会让人搜到了标签、行里却什么也不匹配。
+    const slot = slotById && slotById.get(field.slot);
+    const slotLabel =
+      slot && slot.label && slot.label !== field.slot
+        ? ` <span class="ontology-label">${esc(slot.label)}</span>`
+        : "";
+    return `<tr>
+      <td><code>${esc(field.slot)}</code>${slotLabel}</td>
+      <td>${values}</td>
+    </tr>`;
+  });
+  if (allFields.length > shownFields.length) {
+    rows.push(`<tr><td colspan="2" class="small muted">${esc(
+      t("ontology.moreFields", { more: allFields.length - shownFields.length }),
+    )}</td></tr>`);
+  }
+  const table = rows.length
+    ? `<table class="ontology-slots ontology-fields">
+        <thead><tr><th>${esc(t("ontology.fields"))}</th><th>${esc(t("ontology.value"))}</th></tr></thead>
+        <tbody>${rows.join("")}</tbody>
+      </table>`
+    : "";
+  return `<li class="ontology-individual">
+    <details>
+      <summary><code>${esc(item.id)}</code>${classes ? ` <span class="ontology-label">${classes}</span>` : ""}${
+        item.label ? ` <span class="ontology-label">${esc(item.label)}</span>` : ""
+      }</summary>
+      ${table}
+    </details>
+  </li>`;
+}
+
 function ontologySourceBadge(source) {
   const label = t(`ontology.source.${source.format}`);
   if (source.status === "ok") {
@@ -2722,13 +2833,31 @@ function ontologySlotHtml(slot) {
   </li>`;
 }
 
+//: 一次最多画多少条个体。实例可能成百上千条（一份实例图里就是上百条记忆），
+//: 字段值还可能是一整段文字 —— 每次击键都整段重建会卡。超出部分如实说出条数。
+const ONTOLOGY_INDIVIDUAL_LIMIT = 50;
+
 function ontologyListsHtml(model, query) {
   const filtered = ontologyFilter(model, query);
   const slotById = new Map(model.slots.map((slot) => [slot.id, slot]));
+  const classById = new Map(model.classes.map((cls) => [cls.id, cls]));
   const classes = filtered.classes.map((item) => ontologyClassHtml(item, slotById)).join("");
   // 槽位也要单独列：模型里可以有没有被任何类引用的槽位，只在类下面看是看不到的。
   const slots = filtered.slots.map(ontologySlotHtml).join("");
   const enums = filtered.enums.map(ontologyEnumHtml).join("");
+  const shown = filtered.individuals.slice(0, ONTOLOGY_INDIVIDUAL_LIMIT);
+  const individuals = shown
+    .map((item) => ontologyIndividualHtml(item, slotById, classById))
+    .join("");
+  const individualMore =
+    filtered.individuals.length > shown.length
+      ? `<p class="small muted">${esc(
+          t("ontology.moreIndividuals", {
+            shown: shown.length,
+            more: filtered.individuals.length - shown.length,
+          }),
+        )}</p>`
+      : "";
   // 只有**搜索**没匹配到才说「没有匹配的条目」：空搜索时一个枚举都没有的模型
   // 很常见（LinkML 里大量如此），把那叫做「搜索没匹配」是说反了。
   const none = filtered.needle
@@ -2738,9 +2867,13 @@ function ontologyListsHtml(model, query) {
     classCount: filtered.classes.length,
     slotCount: filtered.slots.length,
     enumCount: filtered.enums.length,
+    individualCount: filtered.individuals.length,
     classes: classes ? `<ul class="ontology-list">${classes}</ul>` : none,
     slots: slots ? `<ul class="ontology-list">${slots}</ul>` : none,
     enums: enums ? `<ul class="ontology-list">${enums}</ul>` : none,
+    individuals: individuals
+      ? `<ul class="ontology-list">${individuals}</ul>${individualMore}`
+      : none,
   };
 }
 
@@ -2781,6 +2914,10 @@ function ontologyModalHtml(agent, data, query) {
     <section class="ontology-section">
       <h3 id="ontology-enums-title">${esc(t("ontology.enums"))} (${lists.enumCount})</h3>
       <div id="ontology-enums">${lists.enums}</div>
+    </section>
+    <section class="ontology-section">
+      <h3 id="ontology-individuals-title">${esc(t("ontology.individuals"))} (${lists.individualCount})</h3>
+      <div id="ontology-individuals">${lists.individuals}</div>
     </section>`
     : `<p class="small muted">${esc(t("ontology.noModel"))}</p>
     ${warnings ? `<ul class="ontology-warnings">${warnings}</ul>` : ""}`;
@@ -2905,12 +3042,17 @@ function paintOntology(full) {
     return;
   }
   if (full) {
+    // 重画整页时先撤掉上一次还没触发的搜索防抖：旧回调会对着新 DOM 再重建一遍
+    // （还会把刚展开的 <details> 收回去）。
+    clearTimeout(ontologySearchTimer);
     openModal(ontologyModalHtml(agent, data, query), { className: "ontology-modal" });
     const search = $("#ontology-search");
     if (search) {
+      // 每次击键整段重建列表（50 个体 × 20 字段 × 5 值）会卡；压一小段再画。
       search.addEventListener("input", () => {
         ontologyView.query = search.value;
-        paintOntology(false);
+        clearTimeout(ontologySearchTimer);
+        ontologySearchTimer = setTimeout(() => paintOntology(false), 120);
       });
     }
     return;
@@ -2921,6 +3063,13 @@ function paintOntology(full) {
     ["#ontology-classes", "#ontology-classes-title", "ontology.classes", lists.classes, lists.classCount],
     ["#ontology-slots", "#ontology-slots-title", "ontology.slots", lists.slots, lists.slotCount],
     ["#ontology-enums", "#ontology-enums-title", "ontology.enums", lists.enums, lists.enumCount],
+    [
+      "#ontology-individuals",
+      "#ontology-individuals-title",
+      "ontology.individuals",
+      lists.individuals,
+      lists.individualCount,
+    ],
   ];
   for (const [box, title, key, html, count] of boxes) {
     const node = $(box);

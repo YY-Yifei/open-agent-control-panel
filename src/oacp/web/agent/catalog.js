@@ -94,6 +94,9 @@ function formatTask(item) {
 /** 单帖视图里正文的预算：留出头部与卡片的余量，让 `clip()` 不必再切一次。 */
 const POST_BODY_CHARS = MAX_RESULT_CHARS - 1000;
 
+/** 个体列表的预算：给 warnings 与「… +N more」留出余量，让 `clip()` 不必再切一次。 */
+const ONTOLOGY_INDIVIDUAL_CHARS = MAX_RESULT_CHARS - 1200;
+
 /**
  * 帖头里的作者写法（`author` 是 `postLabel()` 的结果，两个调用点都传）。
  *
@@ -824,12 +827,16 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
       declaration: {
         name: "panel_get_agent_ontology",
         description:
-          "一个智能体声明的本体（ontology）模型：类 / 槽位 / 枚举的清单，来自 LinkML YAML 或 OWL Turtle。没有声明时如实说没有。q 可按名称或描述过滤。",
+          "一个智能体声明的本体（ontology）模型：定义层（类 / 槽位 / 枚举）与实例层（个体及其字段），来自 LinkML YAML、OWL Turtle 或 JSON-LD 实例图。没有声明时如实说没有。q 可按名称、描述、字段名或字段值过滤。",
         // 首读要按顺序抓两个源（每个最长 60s），再解析：60s 会把一次正常的首读判成超时。
         timeoutMs: 150000,
         parameters: object({
           id: { type: "string", minLength: 1, maxLength: 120 },
-          q: { type: "string", maxLength: 100, description: "只列 id、标签或描述里包含它的条目" },
+          q: {
+            type: "string",
+            maxLength: 100,
+            description: "只列 id、标签、描述、字段名或字段值里包含它的条目（类、槽位、枚举、个体同一把尺子）",
+          },
         }, ["id"]),
       },
       run: async ({ id, q }) => {
@@ -852,13 +859,14 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
         const classes = filtered.classes;
         const slots = filtered.slots;
         const enums = filtered.enums;
+        const individuals = filtered.individuals;
         const bits = ["ontology: declared", "sources:", ...sources];
         if (!model.counts) {
           bits.push("model: not available (no source parsed)");
         } else {
           bits.push(
             `title: ${line(model.title || "", 120) || "(untitled)"}`,
-            `counts: classes=${model.counts.classes} slots=${model.counts.slots} enums=${model.counts.enums}`,
+            `counts: classes=${model.counts.classes} slots=${model.counts.slots} enums=${model.counts.enums} individuals=${model.counts.individuals || 0}`,
           );
           if (classes.length) {
             bits.push("classes:");
@@ -905,8 +913,72 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
               bits.push(`  … +${enums.length - 20} more${filtered.needle ? "" : " (narrow with q)"}`);
             }
           }
+          if (individuals.length) {
+            bits.push("individuals:");
+            const candidates = individuals.slice(0, 20).map((item) => {
+              // 第三方的名字（@type / 字段名 / 字段值）一律过 line()：一个换行就会
+              // 把「一条一行」的格式冲掉。字段值再加 JSON 引号 —— 值里有 `; ` 或
+              // `, `（记忆的 content 完全可能）时，才不会被读成多一个字段/多一个值。
+              const cls = (item.classes || []).length
+                ? ` class=${line(item.classes.join(","), 100)}`
+                : "";
+              const label = line(item.label, 60);
+              const allFields = item.fields || [];
+              // 每条个体的字段也封顶：20 条 × 十几个字段会先把 4000 字的预算吃光，
+              // 于是「… +N more」那句永远看不到 —— 与「被裁掉的要说出来」相反。
+              const shownFields = allFields.slice(0, 8);
+              const fields = shownFields
+                .map((field) => {
+                  // 每个字段的值也封顶：数组 / @list 会全部摊平进 values，单个字段
+                  // 上百个值就能吃掉预算，把「… +N more」与 warnings 一起截掉。
+                  // 封顶 3 个：一条个体（8 字段 × 3 值 × 60 字）最坏仍约 2k 字，
+                  // 放进下面 ONTOLOGY_INDIVIDUAL_CHARS 留出的余量里。
+                  const allValues = field.values || [];
+                  const shownValues = allValues.slice(0, 3);
+                  const values = shownValues.map((value) => JSON.stringify(line(value, 60)));
+                  const moreValues =
+                    allValues.length > shownValues.length
+                      ? ` +${allValues.length - shownValues.length} values`
+                      : "";
+                  // 空值写 —：`name=` 会被读成「值就是空字符串」。
+                  return `${line(field.slot, 60)}=${
+                    values.length ? `${values.join(" ")}${moreValues}` : "—"
+                  }`;
+                })
+                .join("; ");
+              const moreFields =
+                allFields.length > shownFields.length
+                  ? ` … +${allFields.length - shownFields.length} fields`
+                  : "";
+              return `  ${line(item.id, 80)}${label ? ` ${JSON.stringify(label)}` : ""}${cls}${
+                fields || moreFields ? ` ${fields}${moreFields}` : ""
+              }`;
+            });
+            // 光靠条数 / 字段数封顶仍不够：一条个体封顶后仍可达 ~2k 字，而前面的
+            // 类 / 槽位 / 枚举区块也可能已占掉大半预算 —— 硬塞一条就会把「… +N more」
+            // 与 warnings 一起交给 clip() 切掉。所以按已用字数收手：放不下就停，
+            // 剩下没列出的条数照实说出来（哪怕一条都没放进去）。
+            let used = bits.join("\n").length;
+            let shownCount = 0;
+            for (const text of candidates) {
+              if (used + text.length + 1 > ONTOLOGY_INDIVIDUAL_CHARS) break;
+              bits.push(text);
+              used += text.length + 1;
+              shownCount += 1;
+            }
+            if (individuals.length > shownCount) {
+              bits.push(`  … +${individuals.length - shownCount} more${filtered.needle ? "" : " (narrow with q)"}`);
+            }
+          }
         }
-        if (model.counts && filtered.needle && !classes.length && !slots.length && !enums.length) {
+        if (
+          model.counts &&
+          filtered.needle &&
+          !classes.length &&
+          !slots.length &&
+          !enums.length &&
+          !individuals.length
+        ) {
           // 静默省略会被读成「模型里没有这些」—— 而其实是这个 q 什么都没匹配到。
           bits.push(`no entry matches q=${line(filtered.needle, 60)}`);
         }
