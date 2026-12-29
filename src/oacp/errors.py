@@ -128,6 +128,22 @@ TEXTS: dict[str, dict[str, str]] = {
         "zh": "这个智能体的 {format} 本体源没有取回来；打开本体查看器看具体原因",
         "en": "the {format} ontology source could not be fetched; open the ontology viewer for the reason",
     },
+    # Reasoning. ``dl`` is refused rather than quietly answered by RL: the two
+    # engines decide different questions (DL decides satisfiability, RL only
+    # closes rules), so a substitution would be a wrong answer wearing the
+    # right name.
+    "ontology_reasoner_unavailable": {
+        "zh": "这个宿主跑不了所请求的 OWL 推理器（{reason}）；改用 auto 或另一个引擎再试",
+        "en": "this host cannot run the requested OWL reasoner ({reason}); ask for auto or another engine instead",
+    },
+    "ontology_reason_unknown": {
+        "zh": "不认识的推理引擎 {reason}（只认 auto / rl / dl）",
+        "en": "unknown reasoning engine {reason} (auto, rl or dl)",
+    },
+    "ontology_reason_absent": {
+        "zh": "智能体 {agent_id} 没有可推理的 OWL 图（没有声明 owl 来源，或来源没能取回来）",
+        "en": "agent {agent_id} has no OWL graph to reason over (no owl source declared, or it could not be fetched)",
+    },
     "agent_retired": {
         "zh": "智能体 {agent_id} 已不再持有它原来的地址 —— 同一地址上现在是另一个智能体，"
         "所以不能再对它做这个操作；它的历史保留，用同一个名字（同一 host 与 path）"

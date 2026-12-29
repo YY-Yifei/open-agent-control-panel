@@ -26,6 +26,7 @@ from .adp import card as cardmod
 from .adp.service import RegistryError
 from . import db_inspect, media
 from .errors import PanelError
+from .ontology.reason import ReasonerUnavailable, UnknownReasoner
 from .sessions import SessionService
 from .tasks import TaskService
 from .util import json_loads
@@ -394,26 +395,103 @@ def refresh_agent(request: Request, agent_id: str) -> dict[str, Any]:
     return {"agent": record}
 
 
-@router.get("/agents/{agent_id}/ontology")
-def get_agent_ontology(request: Request, agent_id: str, refresh: bool = False) -> dict[str, Any]:
-    """The ontology an agent declares: each source's status and one model.
+def _ontology_agent(request: Request, agent_id: str) -> None:
+    """Refuse to read an ontology for an agent that is gone or retired.
 
-    Fetched on demand (the first reader triggers it) and cached; ``refresh=1``
-    ignores the cache. A card that declares nothing answers ``state: absent``
-    rather than 404: "this agent has no ontology" is an answer, not an error.
+    A retired entry lost its address to another agent: resolving the card's
+    relative URLs against it would read *that* agent's document and file it
+    under this id. Same refusal as ``refresh_agent``.
     """
     record = _registry(request).get(agent_id, include_retired=True)
     if record is None:
         raise PanelError("agent_not_found", status=404, agent_id=agent_id)
     if record.get("status") == "retired":
-        # The address this entry lost now belongs to another agent: resolving the
-        # card's relative URLs against it would read *that* agent's document and
-        # file it under this id. Same refusal as `refresh_agent`.
         raise PanelError("agent_retired", status=409, agent_id=agent_id)
-    result = _ontology(request).describe(agent_id, refresh=refresh)
+
+
+@router.get("/agents/{agent_id}/ontology")
+def get_agent_ontology(
+    request: Request,
+    agent_id: str,
+    refresh: bool = False,
+    reason: str = Query(default="auto", max_length=16),
+) -> dict[str, Any]:
+    """The ontology an agent declares: each source's status and one model.
+
+    Fetched on demand (the first reader triggers it) and cached; ``refresh=1``
+    ignores the cache. A card that declares nothing answers ``state: absent``
+    rather than 404: "this agent has no ontology" is an answer, not an error.
+
+    ``reason`` picks the reasoning engine for the ``model.reasoning`` block:
+    ``auto`` (the deployment's default: OWL 2 DL when the host can run it, RL
+    otherwise), ``rl`` or ``dl``. An explicit ``dl`` on a host without a JVM is
+    503, never a silent RL answer. RL runs here (it is cheap and cached); DL is
+    computed by ``/ontology/reason``, and ``reasoning.pending`` says so.
+    """
+    _ontology_agent(request, agent_id)
+    if reason.strip().lower() not in {"auto", "rl", "dl"}:
+        raise PanelError("ontology_reason_unknown", status=400, reason=reason)
+    try:
+        result = _ontology(request).describe(agent_id, refresh=refresh, reason=reason)
+    except ReasonerUnavailable as exc:
+        raise PanelError("ontology_reasoner_unavailable", status=503, reason=str(exc)) from exc
+    except UnknownReasoner as exc:
+        raise PanelError("ontology_reason_unknown", status=400, reason=reason) from exc
     if result is None:
         raise PanelError("agent_not_found", status=404, agent_id=agent_id)
     return result
+
+
+@router.get("/agents/{agent_id}/ontology/axioms")
+def get_agent_ontology_axioms(
+    request: Request,
+    agent_id: str,
+    kind: str = Query(default="", max_length=32),
+    q: str = Query(default="", max_length=200),
+    limit: int = Query(default=40, ge=1, le=200),
+) -> dict[str, Any]:
+    """The axiom layer of an agent's ontology, flattened and filterable.
+
+    ``kind`` narrows to one category (restriction / equivalence / disjoint /
+    classExpression / property / individual / import), ``q`` is a substring
+    filter, ``limit`` caps the list. ``counts`` and ``total`` always come back
+    whole, so a capped list says how much it left out.
+    """
+    _ontology_agent(request, agent_id)
+    result = _ontology(request).axioms(agent_id, kind=kind, query=q, limit=limit)
+    if result is None:
+        raise PanelError("agent_not_found", status=404, agent_id=agent_id)
+    return result
+
+
+@router.get("/agents/{agent_id}/ontology/reason")
+def get_agent_ontology_reason(
+    request: Request,
+    agent_id: str,
+    engine: str = Query(default="auto", max_length=16),
+    refresh: bool = False,
+    reprobe: bool = False,
+) -> dict[str, Any]:
+    """Compute (if needed) and return the reasoning block for one agent.
+
+    The idempotent half of reasoning: the first caller pays for HermiT, the next
+    ones read the cache keyed by the merged graph's digest and the engine.
+    ``reprobe=1`` re-runs the host probe (whether a JVM is there at all).
+    """
+    _ontology_agent(request, agent_id)
+    if engine.strip().lower() not in {"auto", "rl", "dl"}:
+        raise PanelError("ontology_reason_unknown", status=400, reason=engine)
+    try:
+        block = _ontology(request).reason_block(
+            agent_id, engine=engine, refresh=refresh, reprobe=reprobe
+        )
+    except ReasonerUnavailable as exc:
+        raise PanelError("ontology_reasoner_unavailable", status=503, reason=str(exc)) from exc
+    except UnknownReasoner as exc:
+        raise PanelError("ontology_reason_unknown", status=400, reason=engine) from exc
+    if block is None:
+        raise PanelError("ontology_reason_absent", status=404, agent_id=agent_id)
+    return block
 
 
 @router.get("/agents/{agent_id}/ontology/raw")

@@ -313,10 +313,12 @@ ex:bob a ex:Person .
     assert set(people) == {"alice", "bob"}
     assert people["alice"]["classes"] == ["Person"]
     assert people["alice"]["label"] == "Alice"
-    # A blank node is an OWL structure, not a field value: no empty `hasAddress` row.
+    # A blank node value is a structured value, not something to drop: it is
+    # expanded into a JSON object rather than lost.
     assert people["alice"]["fields"] == [
         {"slot": "name", "values": ["Alice"]},
         {"slot": "knows", "values": ["bob"]},
+        {"slot": "hasAddress", "values": ['{"street": ["Main"]}']},
     ]
     assert model["counts"]["classes"] == 2  # a class declaration is not an individual
     assert warnings == []
@@ -748,7 +750,7 @@ def test_a_large_ontology_is_accepted_whole(client, fetcher) -> None:
 # ------------------------------------------------------------------------- schema
 
 
-def test_schema_twelve_creates_the_ontology_table(tmp_path) -> None:
+def test_schema_thirteen_creates_the_ontology_table(tmp_path) -> None:
     app = create_app(_settings(tmp_path))
     with app.state.db.connect() as connection:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
@@ -756,5 +758,285 @@ def test_schema_twelve_creates_the_ontology_table(tmp_path) -> None:
             row["name"]
             for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
         }
-    assert version == 12
+        columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(agent_ontologies)")
+        }
+    assert version == 13
     assert "agent_ontologies" in tables
+    # Schema 13 keeps the merged RDF graph beside the normalized model.
+    assert "graph" in columns
+
+
+# ------------------------------------------------------------------ OWL axioms
+
+AXIOMS_OWL = """
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex: <https://example.org/onto#> .
+
+<https://example.org/onto> a owl:Ontology ;
+    rdfs:label "Axioms ontology"@en .
+
+ex:Person a owl:Class ;
+    rdfs:label "Person"@en, "人"@zh ;
+    rdfs:subClassOf ex:Agent ,
+        [ a owl:Restriction ;
+          owl:onProperty ex:name ;
+          owl:minCardinality 1 ] ,
+        [ a owl:Restriction ;
+          owl:onProperty ex:nickname ;
+          owl:maxCardinality 1 ] ,
+        [ a owl:Restriction ;
+          owl:onProperty ex:tag ;
+          owl:maxCardinality 3 ] .
+
+ex:Agent a owl:Class ;
+    owl:disjointWith ex:Organization .
+
+ex:Organization a owl:Class .
+
+ex:Human a owl:Class ;
+    owl:equivalentClass [ a owl:Class ; owl:intersectionOf ( ex:Person ex:Agent ) ] .
+
+ex:name a owl:DatatypeProperty ;
+    rdfs:domain ex:Person ;
+    rdfs:range xsd:string .
+
+ex:nickname a owl:DatatypeProperty ;
+    rdfs:domain ex:Person ;
+    rdfs:range xsd:string .
+
+ex:tag a owl:DatatypeProperty ;
+    rdfs:domain ex:Person ;
+    rdfs:range xsd:string .
+
+ex:knows a owl:ObjectProperty ;
+    rdfs:domain ex:Person, ex:Agent ;
+    rdfs:range ex:Person ;
+    owl:inverseOf ex:knownBy ;
+    rdfs:subPropertyOf ex:relatedTo .
+
+ex:knownBy a owl:ObjectProperty ;
+    rdfs:range ex:Person .
+
+ex:relatedTo a owl:ObjectProperty .
+
+ex:hasParent a owl:ObjectProperty ;
+    a owl:TransitiveProperty .
+
+ex:hasGrandparent a owl:ObjectProperty ;
+    owl:propertyChainAxiom ( ex:hasParent ex:hasParent ) .
+"""
+
+
+def test_owl_reads_restrictions_and_maps_them_to_cardinality() -> None:
+    model, warnings = parse_owl(AXIOMS_OWL)
+    restrictions = model["axioms"]["restrictions"]
+    assert {"onClass": "Person", "onProperty": "name", "kind": "minCardinality", "value": 1,
+            "filler": None} in [
+        {key: item[key] for key in ("onClass", "onProperty", "kind", "value", "filler")}
+        for item in restrictions
+    ]
+    slots = {item["id"]: item for item in model["slots"]}
+    assert slots["name"]["required"] is True
+    assert slots["nickname"]["multivalued"] is False
+    assert slots["tag"]["multivalued"] is True
+    # A restriction is an axiom, not an unknown blank node: no warning about it.
+    assert not any("subClassOf has a blank node" in warning for warning in warnings)
+
+
+def test_owl_reads_equivalences_disjoints_and_property_axioms() -> None:
+    model, _ = parse_owl(AXIOMS_OWL)
+    axioms = model["axioms"]
+    equivalence = next(item for item in axioms["equivalences"] if item["left"] == "Human")
+    assert equivalence["right"]["op"] == "intersectionOf"
+    assert equivalence["right"]["of"] == [
+        {"op": "class", "of": ["Person"]},
+        {"op": "class", "of": ["Agent"]},
+    ]
+    assert ["Agent", "Organization"] in axioms["disjoints"]
+    properties = axioms["propertyAxioms"]
+    assert ["knows", "relatedTo"] in properties["subPropertyOf"]
+    assert ["knows", "knownBy"] in properties["inverseOf"]
+    assert {"property": "hasParent", "kind": "transitive"} in properties["characteristics"]
+    assert {"property": "hasGrandparent", "chain": ["hasParent", "hasParent"]} in properties["chains"]
+
+
+def test_owl_keeps_every_language_label_and_picks_one_for_display() -> None:
+    model, _ = parse_owl(AXIOMS_OWL)
+    person = next(item for item in model["classes"] if item["id"] == "Person")
+    assert person["label"] == "人"  # zh is preferred when it is there
+    assert {"lang": "en", "value": "Person"} in person["labels"]
+    assert {"lang": "zh", "value": "人"} in person["labels"]
+
+
+def test_owl_attaches_a_slot_to_every_domain_class() -> None:
+    model, _ = parse_owl(AXIOMS_OWL)
+    classes = {item["id"]: item for item in model["classes"]}
+    assert "knows" in classes["Person"]["slots"]
+    assert "knows" in classes["Agent"]["slots"]  # the second domain, not dropped
+    slot = next(item for item in model["slots"] if item["id"] == "knows")
+    assert slot["domains"] == ["Person", "Agent"]
+
+
+def test_owl_keeps_terms_from_two_namespaces_apart_and_says_so() -> None:
+    text = """
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix ex: <https://example.org/onto#> .
+@prefix foaf: <http://xmlns.com/foaf/0.1/> .
+<https://example.org/onto> a owl:Ontology .
+ex:Person a owl:Class .
+foaf:Person a owl:Class .
+"""
+    model, warnings = parse_owl(text)
+    ids = {item["id"] for item in model["classes"]}
+    assert len(ids) == 2  # two rows, not one merged Person
+    assert "https://example.org/onto#Person" in ids
+    assert "http://xmlns.com/foaf/0.1/Person" in ids
+    assert any("share the local name 'Person'" in warning for warning in warnings)
+
+
+def test_owl_lists_a_class_it_only_refers_to_as_implicit() -> None:
+    text = """
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix ex: <https://example.org/onto#> .
+<https://example.org/onto> a owl:Ontology .
+ex:Student a owl:Class ; rdfs:subClassOf ex:Learner .
+"""
+    model, _ = parse_owl(text)
+    classes = {item["id"]: item for item in model["classes"]}
+    assert classes["Learner"]["implicit"] is True
+    assert classes["Student"]["parents"] == ["Learner"]
+
+
+def test_owl_warns_about_a_blank_node_it_cannot_place() -> None:
+    text = """
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix ex: <https://example.org/onto#> .
+<https://example.org/onto> a owl:Ontology .
+ex:Person a owl:Class ; rdfs:subClassOf [ ex:weird "x" ] .
+"""
+    model, warnings = parse_owl(text)
+    assert any("subClassOf has a blank node" in warning for warning in warnings)
+
+
+def test_owl_reads_rdf_xml_as_well_as_turtle() -> None:
+    xml = """<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:ex="https://example.org/onto#">
+  <owl:Ontology rdf:about="https://example.org/onto"/>
+  <owl:Class rdf:about="https://example.org/onto#Person">
+    <rdfs:label>Person</rdfs:label>
+    <rdfs:subClassOf rdf:resource="https://example.org/onto#Agent"/>
+  </owl:Class>
+  <owl:Class rdf:about="https://example.org/onto#Agent"/>
+</rdf:RDF>
+"""
+    model, warnings = parse_owl(xml)
+    classes = {item["id"]: item for item in model["classes"]}
+    assert classes["Person"]["parents"] == ["Agent"]
+    assert model["counts"]["classes"] == 2
+    assert warnings == []
+
+
+def test_merge_models_unions_the_axiom_sections() -> None:
+    left, _ = parse_owl(AXIOMS_OWL)
+    right, _ = parse_owl(AXIOMS_OWL)
+    merged, _ = merge_models([("owl", left), ("owl", right)])
+    assert len(merged["axioms"]["restrictions"]) == len(left["axioms"]["restrictions"])
+    assert len(merged["axioms"]["disjoints"]) == len(left["axioms"]["disjoints"])
+    assert len(merged["axioms"]["propertyAxioms"]["chains"]) == 1
+
+
+QUALIFIED_CARD_OWL = """
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix ex: <https://example.org/onto#> .
+
+<https://example.org/onto> a owl:Ontology .
+
+ex:Pet a owl:Class .
+
+ex:PetOwner a owl:Class ;
+    rdfs:subClassOf [ a owl:Restriction ;
+                      owl:onProperty ex:pet ;
+                      owl:minQualifiedCardinality 2 ;
+                      owl:onClass ex:Pet ] .
+
+ex:pet a owl:ObjectProperty .
+"""
+
+
+def test_a_qualified_cardinality_keeps_its_filler_and_does_not_set_slot_flags() -> None:
+    model, _ = parse_owl(QUALIFIED_CARD_OWL)
+    restriction = next(
+        item for item in model["axioms"]["restrictions"] if item["onProperty"] == "pet"
+    )
+    assert restriction["kind"] == "minCardinality"
+    assert restriction["value"] == 2
+    # The filler class is what makes it qualified — losing it would be silent.
+    assert restriction["filler"] == "Pet"
+    assert restriction["qualified"] is True
+    slots = {item["id"]: item for item in model["slots"]}
+    # Conditional on the filler class, so it must not claim the slot-wide flags.
+    assert slots["pet"]["required"] is None
+    assert slots["pet"]["multivalued"] is None
+
+
+CLASH_OWL = """
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix ex: <https://example.org/onto#> .
+@prefix alt: <https://alt.example.org/onto#> .
+
+<https://example.org/onto> a owl:Ontology .
+
+ex:Person a owl:Class .
+alt:Person a owl:Class .
+
+ex:Other a owl:Class ;
+    owl:equivalentClass [ a owl:Class ; owl:intersectionOf ( ex:Person alt:Person ) ] .
+
+ex:knows a owl:ObjectProperty ; rdfs:range alt:Person .
+alt:knows a owl:ObjectProperty ; rdfs:range ex:Person .
+
+ex:Human a owl:Class ;
+    owl:equivalentClass [ a owl:Restriction ; owl:onProperty alt:knows ; owl:someValuesFrom ex:Person ] .
+"""
+
+
+def test_a_clashing_local_name_goes_through_the_id_map_everywhere() -> None:
+    model, _ = parse_owl(CLASH_OWL)
+    ex_person = "https://example.org/onto#Person"
+    alt_person = "https://alt.example.org/onto#Person"
+    ex_knows = "https://example.org/onto#knows"
+    alt_knows = "https://alt.example.org/onto#knows"
+
+    ids = {item["id"] for item in model["classes"]}
+    assert {ex_person, alt_person} <= ids
+
+    # Class operands of an expression use the same ids the classes are shown under.
+    other = next(item for item in model["axioms"]["equivalences"] if item["left"] == "Other")
+    assert other["right"]["of"] == [
+        {"op": "class", "of": [ex_person]},
+        {"op": "class", "of": [alt_person]},
+    ]
+
+    # range / ranges are mapped like domains are.
+    slots = {item["id"]: item for item in model["slots"]}
+    assert slots[ex_knows]["range"] == alt_person
+    assert slots[ex_knows]["ranges"] == [alt_person]
+    assert slots[alt_knows]["ranges"] == [ex_person]
+
+    # A restriction inside an equivalence remaps its property by IRI, not local name.
+    human = next(item for item in model["axioms"]["equivalences"] if item["left"] == "Human")
+    assert human["right"]["op"] == "restriction"
+    assert human["right"]["onProperty"] == alt_knows
+    assert human["right"]["filler"] == ex_person

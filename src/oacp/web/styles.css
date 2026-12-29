@@ -1847,3 +1847,22 @@ body.resizing {
   font-size: 11px;
   white-space: pre;
 }
+
+/* 公理区与推理横幅：一致 / 不一致是唯一的状态信号，不能没有样式。 */
+.ontology-axiom code { font-size: 11px; overflow-wrap: anywhere; }
+.ontology-reasoning {
+  margin: 0 0 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-left-width: 3px;
+  border-radius: var(--radius);
+  font-size: 12px;
+}
+.ontology-reasoning-good { border-left-color: var(--accent); }
+.ontology-reasoning-bad { border-left-color: var(--danger); background: var(--danger-soft); }
+.ontology-reasoning-unknown { border-left-color: var(--line); }
+.ontology-reasoning-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 4px; }
+.ontology-reasoning-engine { font-weight: 600; }
+.ontology-reasoning-line { margin: 2px 0; overflow-wrap: anywhere; }
+.ontology-engine-ok { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
+.ontology-engine-off { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }

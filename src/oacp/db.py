@@ -19,7 +19,7 @@ import sqlite3
 from contextlib import contextmanager
 from typing import Iterator
 
-SCHEMA_VERSION = 12
+SCHEMA_VERSION = 13
 
 
 class MigrationError(RuntimeError):
@@ -165,6 +165,11 @@ CREATE INDEX IF NOT EXISTS session_attachments_message ON session_attachments (m
 -- needs no second fetch) and ``model`` is the normalized classes/slots/enums
 -- the viewer and the assistant both read. A failed fetch is a row too: the
 -- error code is what the panel shows, and ``status`` is what makes it retry.
+--
+-- Schema 13 adds ``graph``: the merged RDF graph (main document + the
+-- owl:imports it was allowed to follow) as N-Triples. The reasoners read the
+-- graph rather than the normalized model, because axioms live in blank nodes
+-- the model only summarizes. NULL on a pre-13 row and on every non-OWL source.
 CREATE TABLE IF NOT EXISTS agent_ontologies (
     agent_id    TEXT NOT NULL,
     format      TEXT NOT NULL,
@@ -176,6 +181,7 @@ CREATE TABLE IF NOT EXISTS agent_ontologies (
     error       TEXT,
     body        TEXT,
     model       TEXT,
+    graph       TEXT,
     PRIMARY KEY (agent_id, format)
 );
 """
@@ -271,6 +277,14 @@ def _widen(connection: sqlite3.Connection) -> None:
     existing = {row["name"] for row in connection.execute("PRAGMA table_info(session_messages)")}
     if existing and "code" not in existing:
         connection.execute("ALTER TABLE session_messages ADD COLUMN code TEXT")
+
+    # Schema 13: the merged RDF graph behind an OWL source. SQLite can add a
+    # column in place, so the ontology cache is widened rather than rebuilt —
+    # and a row written before this pass simply has no graph until the source
+    # is fetched again (its ``model`` still answers the viewer).
+    existing = {row["name"] for row in connection.execute("PRAGMA table_info(agent_ontologies)")}
+    if existing and "graph" not in existing:
+        connection.execute("ALTER TABLE agent_ontologies ADD COLUMN graph TEXT")
 
 
 def _retire_status(connection: sqlite3.Connection) -> None:

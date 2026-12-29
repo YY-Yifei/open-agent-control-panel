@@ -32,7 +32,7 @@ import { READING_DEFAULT, READING_NAMES, createLayout } from "./layout.js";
 import { esc } from "./html.js";
 // 本体模型的过滤判据只有一份（ontology.js）：查看器的搜索框与助手的
 // `panel_get_agent_ontology` 对同一个 q 必须给出同一个答案。
-import { ontologyFilter } from "./ontology.js";
+import { formatAxiom, ontologyFilter } from "./ontology.js";
 // 待定气泡：进度（A2A 的 status.message）只替换那一行，不进对话流。
 import { fillPending, pendingNode, progressKey } from "./progress.js";
 // 一条回答的用时怎么念：会话与助手抽屉共用这一份（单位词仍在 DICT 里）。
@@ -202,7 +202,6 @@ const DICT = {
     "ontology": "本体",
     "ontology.title": "智能体本体",
     "ontology.loading": "正在读取本体…",
-    "ontology.search": "搜索类、槽位、枚举、实例",
     "ontology.noMatch": "没有匹配的条目",
     "ontology.classes": "类",
     "ontology.slots": "槽位",
@@ -241,6 +240,25 @@ const DICT = {
     "ontology.moreFields": "还有 {more} 个字段未列出（完整内容见「查看原文」）",
     "ontology.moreValues": "（还有 {more} 个值未列出）",
     "ontology.valueTruncated": "（共 {n} 字符，完整内容见「查看原文」）",
+    "ontology.search": "搜索类、槽位、枚举、实例、公理",
+    "ontology.axioms": "公理",
+    "ontology.axioms.none": "这个本体没有公理层内容（非 OWL 来源，或源里没有 restriction / 等价 / 不相交等）",
+    "ontology.reasoning": "推理",
+    "ontology.reasoning.engine": "引擎 {engine}（{source}）",
+    "ontology.reasoning.source.default": "默认",
+    "ontology.reasoning.source.request": "按请求",
+    "ontology.reasoning.source.fallback": "降级",
+    "ontology.reasoning.consistent": "一致",
+    "ontology.reasoning.inconsistent": "不一致",
+    "ontology.reasoning.ok": "可用",
+    "ontology.reasoning.unavailable": "不可用",
+    "ontology.reasoning.fallback": "DL 不可用：{reason}",
+    "ontology.reasoning.pending": "尚未计算：{engines}（调 /ontology/reason 触发）",
+    "ontology.reasoning.unsat": "不可满足类：{list}",
+    "ontology.reasoning.conflicts": "冲突 {n} 条：{list}",
+    "ontology.reasoning.skipped": "未运行：{reason}",
+    "ontology.reasoning.inferred": "推断：类型 {types} · 层次 {hierarchy} · sameAs {sameAs}（推断不是声明）",
+    "ontology.reasoning.disagreement": "两引擎结论不一致：{field}（RL={rl} / DL={dl}，以 {preferred} 为准）",
 
     "time.just": "刚刚",
     "time.minutes": "{n} 分钟前",
@@ -467,7 +485,6 @@ const DICT = {
     "ontology": "Ontology",
     "ontology.title": "Agent ontology",
     "ontology.loading": "Loading the ontology…",
-    "ontology.search": "Search classes, slots, enums, individuals",
     "ontology.noMatch": "Nothing matches",
     "ontology.classes": "Classes",
     "ontology.slots": "Slots",
@@ -506,6 +523,25 @@ const DICT = {
     "ontology.moreFields": "{more} more fields are not listed (the whole document is under \"View source\")",
     "ontology.moreValues": "({more} more values are not listed)",
     "ontology.valueTruncated": "({n} chars — the whole document is under \"View source\")",
+    "ontology.search": "Search classes, slots, enums, individuals, axioms",
+    "ontology.axioms": "Axioms",
+    "ontology.axioms.none": "This ontology carries no axiom layer (not an OWL source, or it states no restriction / equivalence / disjointness)",
+    "ontology.reasoning": "Reasoning",
+    "ontology.reasoning.engine": "engine {engine} ({source})",
+    "ontology.reasoning.source.default": "default",
+    "ontology.reasoning.source.request": "on request",
+    "ontology.reasoning.source.fallback": "fallback",
+    "ontology.reasoning.consistent": "consistent",
+    "ontology.reasoning.inconsistent": "inconsistent",
+    "ontology.reasoning.ok": "available",
+    "ontology.reasoning.unavailable": "unavailable",
+    "ontology.reasoning.fallback": "DL unavailable: {reason}",
+    "ontology.reasoning.pending": "not computed yet: {engines} (call /ontology/reason to run it)",
+    "ontology.reasoning.unsat": "Unsatisfiable: {list}",
+    "ontology.reasoning.conflicts": "{n} conflict(s): {list}",
+    "ontology.reasoning.skipped": "not run: {reason}",
+    "ontology.reasoning.inferred": "inferred: types {types} · hierarchy {hierarchy} · sameAs {sameAs} (inferred is not asserted)",
+    "ontology.reasoning.disagreement": "The two engines disagree on {field} (RL={rl} / DL={dl}; {preferred} is shown)",
 
     "time.just": "just now",
     "time.minutes": "{n} min ago",
@@ -2659,6 +2695,9 @@ function ontologyModel(data) {
     slots: Array.isArray(model.slots) ? model.slots : [],
     enums: Array.isArray(model.enums) ? model.enums : [],
     individuals: Array.isArray(model.individuals) ? model.individuals : [],
+    // 公理层与推理块同样要带上：漏了它们，公理区永远说「没有公理层」、推理横幅永不出现。
+    axioms: model.axioms && typeof model.axioms === "object" ? model.axioms : {},
+    reasoning: model.reasoning && typeof model.reasoning === "object" ? model.reasoning : null,
     // 四个数一起给默认值：少一个就会把 `{individuals}` 印成 "undefined"。
     counts: {
       classes: counts.classes || 0,
@@ -2837,6 +2876,118 @@ function ontologySlotHtml(slot) {
 //: 字段值还可能是一整段文字 —— 每次击键都整段重建会卡。超出部分如实说出条数。
 const ONTOLOGY_INDIVIDUAL_LIMIT = 50;
 
+/** 一条公理画成一行（读法与助手的 panel_ontology_axioms 共用 ontology.js 的 formatAxiom）。 */
+function ontologyAxiomHtml(item) {
+  return `<li class="ontology-axiom"><code>${esc(formatAxiom(item))}</code></li>`;
+}
+
+/**
+ * 推理横幅：引擎徽标 + 一致性 + 上限/降级/分歧。
+ *
+ * 没有推理块时返回空串（LinkML 源不推理）。有块但结果被 skipped 时照实写原因 ——
+ * 「没跑」和「跑了没问题」长得一样，是这一块最不该犯的错。
+ */
+function ontologyReasoningHtml(model) {
+  const block = (model && model.reasoning) || null;
+  if (!block) return "";
+  const available = block.available || {};
+  const resolved = String(block.resolved || "");
+  const source = String(block.engineSource || "default");
+  const head = t("ontology.reasoning.engine", {
+    engine: resolved.toUpperCase() || "?",
+    source: t(`ontology.reasoning.source.${source}`),
+  });
+  const engineBadge = (key) => {
+    const entry = available[key] || {};
+    const state = entry.ok ? t("ontology.reasoning.ok") : t("ontology.reasoning.unavailable");
+    const detail = entry.ok ? entry.version || "" : entry.reason || "";
+    return `<span class="badge ontology-engine ${entry.ok ? "ontology-engine-ok" : "ontology-engine-off"}">${
+      esc(`${key.toUpperCase()} · ${state}${detail ? ` · ${detail}` : ""}`)
+    }</span>`;
+  };
+  const lines = [];
+  if (block.fallbackReason) {
+    lines.push(
+      `<p class="ontology-reasoning-line muted">${esc(t("ontology.reasoning.fallback", { reason: block.fallbackReason }))}</p>`,
+    );
+  }
+  if ((block.pending || []).length) {
+    lines.push(
+      `<p class="ontology-reasoning-line muted">${esc(
+        t("ontology.reasoning.pending", { engines: (block.pending || []).join(", ").toUpperCase() }),
+      )}</p>`,
+    );
+  }
+  const result = (block.byEngine || {})[resolved] || null;
+  let state = "unknown";
+  if (result) {
+    if (result.skipped) {
+      lines.push(
+        `<p class="ontology-reasoning-line">${esc(t("ontology.reasoning.skipped", { reason: result.skipped }))}</p>`,
+      );
+    } else {
+      state = result.consistent === false ? "bad" : "good";
+      const counts = result.counts || {};
+      lines.push(
+        `<p class="ontology-reasoning-line">${esc(
+          `${result.engine || resolved}${
+            result.engineVersion ? ` ${result.engineVersion}` : ""
+          } · ${result.consistent === false ? t("ontology.reasoning.inconsistent") : t("ontology.reasoning.consistent")}`,
+        )} <span class="muted">${esc(
+          t("ontology.reasoning.inferred", {
+            types: counts.inferredTypes || 0,
+            hierarchy: counts.inferredHierarchy || 0,
+            sameAs:
+              counts.inferredSameAs === null || counts.inferredSameAs === undefined
+                ? "—"
+                : counts.inferredSameAs,
+          }),
+        )}</span></p>`,
+      );
+      if ((result.unsatisfiable || []).length) {
+        lines.push(
+          `<p class="ontology-reasoning-line">${esc(
+            t("ontology.reasoning.unsat", { list: result.unsatisfiable.slice(0, 20).join(", ") }),
+          )}</p>`,
+        );
+      }
+      const conflicts = result.conflicts || [];
+      if (conflicts.length) {
+        const shown = conflicts.slice(0, 5).map((item) => {
+          const subject = item.subject ? `${item.subject}: ` : "";
+          return `${item.kind || "?"} ${subject}${item.detail || ""}`;
+        });
+        lines.push(
+          `<p class="ontology-reasoning-line">${esc(
+            t("ontology.reasoning.conflicts", { n: conflicts.length, list: shown.join("; ") }),
+          )}</p>`,
+        );
+      }
+    }
+  }
+  if (block.disagreement) {
+    const d = block.disagreement;
+    lines.push(
+      `<p class="ontology-reasoning-line">${esc(
+        t("ontology.reasoning.disagreement", {
+          field: d.field || "consistent",
+          rl: String(d.rl),
+          dl: String(d.dl),
+          preferred: d.preferred || "dl",
+        }),
+      )}</p>`,
+    );
+  }
+  return `<div class="ontology-reasoning ontology-reasoning-${state}" id="ontology-reasoning">
+    <div class="ontology-reasoning-head">
+      <strong>${esc(t("ontology.reasoning"))}</strong>
+      <span class="ontology-reasoning-engine">${esc(head)}</span>
+      ${engineBadge("rl")}${engineBadge("dl")}
+    </div>
+    ${lines.join("")}
+  </div>`;
+}
+
 function ontologyListsHtml(model, query) {
   const filtered = ontologyFilter(model, query);
   const slotById = new Map(model.slots.map((slot) => [slot.id, slot]));
@@ -2845,6 +2996,7 @@ function ontologyListsHtml(model, query) {
   // 槽位也要单独列：模型里可以有没有被任何类引用的槽位，只在类下面看是看不到的。
   const slots = filtered.slots.map(ontologySlotHtml).join("");
   const enums = filtered.enums.map(ontologyEnumHtml).join("");
+  const axioms = filtered.axioms.map(ontologyAxiomHtml).join("");
   const shown = filtered.individuals.slice(0, ONTOLOGY_INDIVIDUAL_LIMIT);
   const individuals = shown
     .map((item) => ontologyIndividualHtml(item, slotById, classById))
@@ -2868,6 +3020,10 @@ function ontologyListsHtml(model, query) {
     slotCount: filtered.slots.length,
     enumCount: filtered.enums.length,
     individualCount: filtered.individuals.length,
+    axiomCount: filtered.axioms.length,
+    axioms: axioms
+      ? `<ul class="ontology-list">${axioms}</ul>`
+      : none || `<p class="small muted">${esc(t("ontology.axioms.none"))}</p>`,
     classes: classes ? `<ul class="ontology-list">${classes}</ul>` : none,
     slots: slots ? `<ul class="ontology-list">${slots}</ul>` : none,
     enums: enums ? `<ul class="ontology-list">${enums}</ul>` : none,
@@ -2903,6 +3059,7 @@ function ontologyModalHtml(agent, data, query) {
     <input id="ontology-search" class="ontology-search" type="search" autocomplete="off"
       placeholder="${esc(t("ontology.search"))}" value="${esc(query || "")}" />
     ${warnings ? `<ul class="ontology-warnings">${warnings}</ul>` : ""}
+    ${ontologyReasoningHtml(model)}
     <section class="ontology-section">
       <h3 id="ontology-classes-title">${esc(t("ontology.classes"))} (${lists.classCount})</h3>
       <div id="ontology-classes">${lists.classes}</div>
@@ -2918,6 +3075,10 @@ function ontologyModalHtml(agent, data, query) {
     <section class="ontology-section">
       <h3 id="ontology-individuals-title">${esc(t("ontology.individuals"))} (${lists.individualCount})</h3>
       <div id="ontology-individuals">${lists.individuals}</div>
+    </section>
+    <section class="ontology-section">
+      <h3 id="ontology-axioms-title">${esc(t("ontology.axioms"))} (${lists.axiomCount})</h3>
+      <div id="ontology-axioms">${lists.axioms}</div>
     </section>`
     : `<p class="small muted">${esc(t("ontology.noModel"))}</p>
     ${warnings ? `<ul class="ontology-warnings">${warnings}</ul>` : ""}`;
@@ -3070,6 +3231,7 @@ function paintOntology(full) {
       lists.individuals,
       lists.individualCount,
     ],
+    ["#ontology-axioms", "#ontology-axioms-title", "ontology.axioms", lists.axioms, lists.axiomCount],
   ];
   for (const [box, title, key, html, count] of boxes) {
     const node = $(box);

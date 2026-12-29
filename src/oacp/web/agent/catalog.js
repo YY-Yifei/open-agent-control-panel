@@ -33,7 +33,7 @@ import { THEME_HINTS, THEME_VALUES } from "../theme.js";
 import { postLabel } from "../author.js";
 // 本体模型的过滤判据同理（ontology.js）：查看器与这个工具对同一个 q
 // 必须是同一个答案 —— 各写一份迟早出现「页面搜到了、工具说没有」。
-import { ontologyFilter } from "../ontology.js";
+import { formatAxiom, ontologyAxioms, ontologyFilter } from "../ontology.js";
 
 /** Result text larger than this is cut before it reaches the model. */
 export const MAX_RESULT_CHARS = 4000;
@@ -88,6 +88,106 @@ function formatTask(item) {
   const bits = [`  ${item.id}  "${line(item.title, 40)}"  ${item.state}`];
   bits.push(`    agent=${item.agentName || item.agentId} created=${stamp(item.createdAt)}`);
   if (item.sessionId) bits.push(`    session=${item.sessionId}`);
+  return bits.join("\n");
+}
+
+/**
+ * 推理块里真正跑过的引擎键。
+ *
+ * describe() 只算 RL：在能跑 DL 的宿主上 `resolved` 是 dl，而 byEngine 里只有
+ * rl 的结果 —— 读实际有的那个，别让模型读成「没有推断」。
+ */
+function pickEngineKey(reasoning) {
+  const byEngine = (reasoning && reasoning.byEngine) || {};
+  const resolved = String((reasoning && reasoning.resolved) || "rl");
+  return byEngine[resolved] ? resolved : Object.keys(byEngine)[0] || resolved;
+}
+
+/** 推理块读法。每条推断都写明是哪个引擎推出来的 —— 推断不是声明。 */
+function formatReasoning(block, detail) {
+  const data = block || {};
+  const available = data.available || {};
+  const engineLine = (key) => {
+    const entry = available[key] || {};
+    return entry.ok
+      ? `${key}=ok(${entry.engine || key}${entry.version ? ` ${entry.version}` : ""})`
+      : `${key}=unavailable(${line(entry.reason, 80) || "unknown"})`;
+  };
+  const bits = [
+    `reasoning: requested=${data.requested || "auto"} resolved=${data.resolved || "?"} source=${
+      data.engineSource || "?"
+    }`,
+    `available: ${engineLine("rl")} ${engineLine("dl")}`,
+    `graph: triples=${data.triples || 0} default=${data.default || "?"}`,
+  ];
+  if (data.fallbackReason) bits.push(`fallback: ${line(data.fallbackReason, 120)}`);
+  if ((data.pending || []).length) {
+    bits.push(
+      `not computed yet: ${data.pending.join(",")} (call again with that engine to run it)`,
+    );
+  }
+  if (data.disagreement) {
+    const d = data.disagreement;
+    bits.push(
+      `disagreement: ${d.field} rl=${d.rl} dl=${d.dl} (prefer ${d.preferred})`,
+    );
+  }
+  const byEngine = data.byEngine || {};
+  const engines = Object.keys(byEngine);
+  if (!engines.length) bits.push("no engine result yet");
+  for (const key of engines) {
+    const result = byEngine[key] || {};
+    const counts = result.counts || {};
+    const head = `[${key}] engine=${result.engine || "?"}${
+      result.engineVersion ? ` ${result.engineVersion}` : ""
+    }`;
+    if (result.skipped) {
+      bits.push(`${head} skipped: ${line(result.skipped, 160)}`);
+      continue;
+    }
+    bits.push(
+      `${head} consistent=${result.consistent} unsatisfiable=${(result.unsatisfiable || []).length} conflicts=${
+        (result.conflicts || []).length
+      } inferred: types=${counts.inferredTypes || 0} hierarchy=${counts.inferredHierarchy || 0} sameAs=${
+        counts.inferredSameAs === null || counts.inferredSameAs === undefined
+          ? "not reported"
+          : counts.inferredSameAs
+      } ${result.durationMs || 0}ms`,
+    );
+    if ((result.unsatisfiable || []).length) {
+      bits.push(`  unsatisfiable: ${result.unsatisfiable.slice(0, 20).join(", ")}`);
+    }
+    const conflicts = result.conflicts || [];
+    if (conflicts.length) {
+      bits.push(
+        ...conflicts.slice(0, 10).map((item) => {
+          const subject = item.subject ? `${item.subject}: ` : "";
+          return `  conflict ${item.kind || "?"} ${subject}${line(item.detail, 160)}`;
+        }),
+      );
+      if (conflicts.length > 10) bits.push(`  … +${conflicts.length - 10} more conflicts`);
+    }
+    if (result.truncated) bits.push("  (inferred list was capped)");
+  }
+  const shown = String(detail || "summary");
+  const engineKey = pickEngineKey(data);
+  const engine = byEngine[engineKey] || {};
+  const inferred = engine.inferred || {};
+  if (shown === "types" || shown === "hierarchy") {
+    if (engine.skipped) {
+      bits.push(`inferred ${shown}: not computed — ${engineKey} skipped: ${line(engine.skipped, 120)}`);
+    } else if (!engine.engine) {
+      bits.push(`inferred ${shown}: no engine result yet (call with engine=rl or engine=dl)`);
+    } else {
+      const pairs = inferred[shown] || [];
+      bits.push(`inferred ${shown} (by ${engine.engine || engineKey} — not asserted):`);
+      if (!pairs.length) bits.push("  (none)");
+      bits.push(...pairs.slice(0, 40).map((pair) => `  ${pair[0]} -> ${pair[1]}`));
+      if (pairs.length > 40) {
+        bits.push(`  … +${pairs.length - 40} more (use panel_ontology_query for one name)`);
+      }
+    }
+  }
   return bits.join("\n");
 }
 
@@ -835,7 +935,7 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
           q: {
             type: "string",
             maxLength: 100,
-            description: "只列 id、标签、描述、字段名或字段值里包含它的条目（类、槽位、枚举、个体同一把尺子）",
+            description: "只列 id、标签、描述、字段名或字段值里包含它的条目（类、槽位、枚举、个体、公理同一把尺子）",
           },
         }, ["id"]),
       },
@@ -860,6 +960,7 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
         const slots = filtered.slots;
         const enums = filtered.enums;
         const individuals = filtered.individuals;
+        const axioms = filtered.axioms;
         const bits = ["ontology: declared", "sources:", ...sources];
         if (!model.counts) {
           bits.push("model: not available (no source parsed)");
@@ -970,6 +1071,25 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
               bits.push(`  … +${individuals.length - shownCount} more${filtered.needle ? "" : " (narrow with q)"}`);
             }
           }
+          if (axioms.length) {
+            bits.push("axioms:");
+            let usedAxioms = bits.join("\n").length;
+            let shownAxioms = 0;
+            for (const item of axioms.slice(0, 12)) {
+              const text = `  ${formatAxiom(item)}`;
+              // 留出 600 字给后面的 warnings 与「… +N more」：被 clip() 切掉
+              // 就等于把「被裁掉的要说出来」这句话自己抹掉。
+              if (shownAxioms > 0 && usedAxioms + text.length + 1 > MAX_RESULT_CHARS - 600) break;
+              bits.push(text);
+              usedAxioms += text.length + 1;
+              shownAxioms += 1;
+            }
+            if (axioms.length > shownAxioms) {
+              bits.push(
+                `  … +${axioms.length - shownAxioms} more${filtered.needle ? "" : " (narrow with q, or panel_ontology_axioms)"}`,
+              );
+            }
+          }
         }
         if (
           model.counts &&
@@ -977,7 +1097,8 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
           !classes.length &&
           !slots.length &&
           !enums.length &&
-          !individuals.length
+          !individuals.length &&
+          !axioms.length
         ) {
           // 静默省略会被读成「模型里没有这些」—— 而其实是这个 q 什么都没匹配到。
           bits.push(`no entry matches q=${line(filtered.needle, 60)}`);
@@ -990,6 +1111,295 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
           }
         }
         return clip(bits.join("\n"));
+      },
+    },
+    {
+      tier: TIER_READ,
+      declaration: {
+        name: "panel_ontology_axioms",
+        description:
+          "一个智能体本体的公理层：restriction（基数 / 取值约束）、equivalence、disjoint、classExpression、property（subPropertyOf / inverseOf / 特征 / 链）、individual（sameAs / differentFrom）、import（含是否跟随）。先给各类计数，再列条目；被裁掉会说还剩多少。kind 只看一类，q 按内容过滤。",
+        timeoutMs: 150000,
+        parameters: object({
+          id: { type: "string", minLength: 1, maxLength: 120 },
+          kind: {
+            type: "string",
+            maxLength: 32,
+            description:
+              "只列这一类：restriction / equivalence / disjoint / classExpression / property / individual / import",
+          },
+          q: { type: "string", maxLength: 100 },
+          limit: { type: "integer", minimum: 1, maximum: 100 },
+        }, ["id"]),
+      },
+      run: async ({ id, kind, q, limit }) => {
+        // `/ontology/axioms` answers `counts: {}` for an agent with no ontology and
+        // for one whose source failed to parse alike — say which it is instead of
+        // letting "no axiom of this kind" read as "the ontology has zero axioms".
+        const view = await api(`/api/panel/agents/${encodeURIComponent(id)}/ontology`);
+        if (!view || view.state !== "declared") {
+          return "this agent declares no ontology data source";
+        }
+        if (!(view.model && view.model.counts)) {
+          return "model: not available (no source parsed) — see panel_get_agent_ontology(id) for sources and warnings";
+        }
+        const params = new URLSearchParams();
+        if (kind) params.set("kind", kind);
+        if (q) params.set("q", q);
+        params.set("limit", String(limit || 40));
+        const data = await api(`/api/panel/agents/${encodeURIComponent(id)}/ontology/axioms?${params.toString()}`);
+        const counts = data.counts || {};
+        const keys = Object.keys(counts).sort();
+        const total = Number(data.total || 0);
+        const items = data.items || [];
+        const bits = [
+          `axioms kind=${data.kind || "all"} total=${total}`,
+          `counts(all): ${keys.length ? keys.map((key) => `${key}=${counts[key]}`).join(" ") : "(none)"}`,
+        ];
+        if (!items.length) {
+          bits.push(q ? `no axiom matches q=${JSON.stringify(line(q, 60))}` : "no axiom of this kind");
+        } else {
+          // 字符预算：逐条累加并留出「… +N more」的位置 —— 等 clip() 在结尾切
+          // 会把那行省略数一起切掉，读的人就不知道还有多少条。
+          const tailFor = (left) => `  … +${left} more${q ? "" : " (narrow with kind or q)"}`;
+          let used = bits.join("\n").length;
+          let shownCount = 0;
+          for (const item of items) {
+            const row = `  ${formatAxiom(item)}`;
+            const tail = tailFor(Math.max(0, total - shownCount - 1));
+            if (shownCount > 0 && used + row.length + 1 + tail.length + 1 > MAX_RESULT_CHARS) break;
+            bits.push(row);
+            used += row.length + 1;
+            shownCount += 1;
+          }
+          const left = Math.max(0, total - shownCount);
+          if (left > 0) bits.push(tailFor(left));
+        }
+        return clip(bits.join("\n"));
+      },
+    },
+    {
+      tier: TIER_READ,
+      declaration: {
+        name: "panel_ontology_reason",
+        description:
+          "对一个智能体的 OWL 本体图做推理并给出结论：一致性、不可满足类、冲突、推断出的类型 / 类层次。engine=auto（默认：宿主能跑 DL 就用 DL，否则 RL）/ rl / dl —— 显式要 DL 而宿主跑不了会如实失败，不会拿 RL 顶替。输出里写明是哪个引擎（hermit / owlrl）推出来的：推断不是声明，别把它说成本体里写的。",
+        timeoutMs: 180000,
+        parameters: object({
+          id: { type: "string", minLength: 1, maxLength: 120 },
+          engine: { type: "string", maxLength: 8, description: "auto（默认）/ rl / dl" },
+          detail: {
+            type: "string",
+            maxLength: 16,
+            description: "summary（默认）/ types / hierarchy",
+          },
+        }, ["id"]),
+      },
+      run: async ({ id, engine, detail }) => {
+        const params = new URLSearchParams();
+        if (engine) params.set("engine", engine);
+        let data;
+        try {
+          data = await api(`/api/panel/agents/${encodeURIComponent(id)}/ontology/reason?${params.toString()}`);
+        } catch (error) {
+          const code = error && error.code;
+          if (code !== "ontology_reasoner_unavailable") {
+            // 404 / 409 / 401 / 网络错误不是「推理器不可用」：照实抛给 execute
+            // 的 catch，别把它包成 reasoning unavailable 再劝人换 engine=rl。
+            throw error;
+          }
+          const said = line((error && error.message) || "", 200);
+          const hint =
+            String(engine || "").toLowerCase() === "dl" ? " — retry with engine=rl or auto" : "";
+          return `reasoning unavailable: ${said || "the request failed"}${hint}`;
+        }
+        return clip(formatReasoning(data, detail));
+      },
+    },
+    {
+      tier: TIER_READ,
+      declaration: {
+        name: "panel_ontology_query",
+        description:
+          "查一个智能体本体里的一个条目：类 / 槽位（属性）/ 个例。给它的定义、父类或 range、相关公理（restriction / equivalence / disjoint 等），以及推理引擎对它的推断（标着 inferred，与声明分开）。要「仔细看某一个东西」时用它，比 panel_get_agent_ontology 更聚焦。",
+        timeoutMs: 150000,
+        parameters: object({
+          id: { type: "string", minLength: 1, maxLength: 120 },
+          kind: { type: "string", enum: ["class", "slot", "individual"] },
+          name: { type: "string", minLength: 1, maxLength: 100 },
+        }, ["id", "kind", "name"]),
+      },
+      run: async ({ id, kind, name }) => {
+        const data = await api(`/api/panel/agents/${encodeURIComponent(id)}/ontology`);
+        if (!data || data.state !== "declared") {
+          return "this agent declares no ontology data source";
+        }
+        const model = data.model || {};
+        if (!model.counts) {
+          return "model: not available (no source parsed) — see panel_get_agent_ontology(id) for sources and warnings";
+        }
+        const wanted = String(name || "").trim().toLowerCase();
+        if (!wanted) {
+          return `query kind=${kind} name=${JSON.stringify(name || "")} needs a non-empty name`;
+        }
+        const sameName = (item) =>
+          String(item.id || "").toLowerCase() === wanted ||
+          String(item.label || "").toLowerCase() === wanted;
+        const matches = (item) =>
+          sameName(item) ||
+          String(item.id || "").toLowerCase().includes(wanted) ||
+          String(item.label || "").toLowerCase().includes(wanted);
+        // 公理里点名这个类/槽位的字段：精确匹配，不做子串或键名匹配 ——
+        // 查一个叫 Property 的类不该把每条 property 公理都拉进来。
+        // 递归：公理的名字可能藏在嵌套表达式里（equivalence 的 right、restriction
+        // 的 filler、classExpression 的 of、sameAs 的 value 对）—— 只看顶层会漏。
+        const NAME_KEYS = [
+          "onClass",
+          "onProperty",
+          "onPropertyIri",
+          "left",
+          "right",
+          "id",
+          "property",
+          "of",
+          "filler",
+          "chain",
+        ];
+        const namesOf = (entry, out = []) => {
+          if (typeof entry === "string") {
+            out.push(entry.toLowerCase());
+          } else if (Array.isArray(entry)) {
+            for (const item of entry) namesOf(item, out);
+          } else if (entry && typeof entry === "object") {
+            for (const key of NAME_KEYS) {
+              if (Object.prototype.hasOwnProperty.call(entry, key)) namesOf(entry[key], out);
+            }
+            const value = entry.value;
+            // value 是字面量（基数 / hasValue 的字符串）时不当作名字；数组或
+            // 嵌套对象（sameAs 对、嵌套表达式）才继续走。
+            if (Array.isArray(value) || (value && typeof value === "object")) namesOf(value, out);
+          }
+          return out;
+        };
+        const axioms = ontologyAxioms(model);
+        const relatedTo = (name) =>
+          axioms.filter((entry) => namesOf(entry).includes(String(name).toLowerCase()));
+        const section = { class: "classes", slot: "slots", individual: "individuals" }[kind] || "individuals";
+        const pool = Array.isArray(model[section]) ? model[section] : [];
+        const exact = pool.filter(sameName);
+        const found = exact.length ? exact : pool.filter(matches);
+        const bits = [`query kind=${kind} name=${JSON.stringify(line(name, 60))} matched=${found.length}`];
+        if (!found.length) {
+          bits.push(`no ${kind} matches; use panel_get_agent_ontology(id, q="${line(name, 40)}") to search`);
+          return clip(bits.join("\n"));
+        }
+        const reasoning = model.reasoning || {};
+        const resolved = String(reasoning.resolved || "rl");
+        const byEngine = reasoning.byEngine || {};
+        const engineKey = pickEngineKey(reasoning);
+        const engine = byEngine[engineKey] || {};
+        const inferred = engine.inferred || {};
+
+        for (const item of found.slice(0, 3)) {
+          const itemName = String(item.id || "");
+          bits.push("");
+          if (kind === "class") {
+            const parents = (item.parents || []).length ? ` parents=${item.parents.join(",")}` : "";
+            const own = (item.slots || []).length ? ` slots=${item.slots.join(",")}` : "";
+            bits.push(
+              `class ${itemName}${item.label ? ` ${JSON.stringify(line(item.label, 60))}` : ""}${parents}${own}`,
+            );
+            if (item.description) bits.push(`  description: ${line(item.description, 200)}`);
+            if (item.implicit) bits.push("  (implicit: referenced but never declared)");
+            const related = relatedTo(itemName);
+            if (related.length) {
+              bits.push(`  axioms (${related.length}):`);
+              bits.push(...related.slice(0, 12).map((entry) => `    ${formatAxiom(entry)}`));
+              if (related.length > 12) bits.push(`    … +${related.length - 12} more (panel_ontology_axioms)`);
+            }
+            const unsat = engine.unsatisfiable || [];
+            if (unsat.includes(itemName)) {
+              bits.push(`  inferred: unsatisfiable (by ${engine.engine || resolved})`);
+            }
+            const pairs = (inferred.hierarchy || []).filter(
+              (pair) => pair[0] === itemName || pair[1] === itemName,
+            );
+            if (pairs.length) {
+              bits.push(`  inferred hierarchy (by ${engine.engine || resolved}, not asserted):`);
+              bits.push(...pairs.slice(0, 12).map((pair) => `    ${pair[0]} -> ${pair[1]}`));
+            }
+          } else if (kind === "slot") {
+            const flags = [];
+            if (item.required === true) flags.push("required");
+            if (item.multivalued === true) flags.push("multivalued");
+            bits.push(
+              `slot ${itemName}${item.label ? ` ${JSON.stringify(line(item.label, 60))}` : ""} range=${
+                (item.ranges || []).join(",") || item.range || "?"
+              }${flags.length ? ` ${flags.join(" ")}` : ""}`,
+            );
+            if (item.description) bits.push(`  description: ${line(item.description, 200)}`);
+            if ((item.domains || []).length) bits.push(`  domains: ${item.domains.join(", ")}`);
+            const related = relatedTo(itemName);
+            if (related.length) {
+              bits.push(`  axioms (${related.length}):`);
+              bits.push(...related.slice(0, 12).map((entry) => `    ${formatAxiom(entry)}`));
+              if (related.length > 12) bits.push(`    … +${related.length - 12} more`);
+            }
+          } else {
+            const cls = (item.classes || []).length ? ` class=${item.classes.join(",")}` : "";
+            bits.push(`individual ${itemName}${item.label ? ` ${JSON.stringify(line(item.label, 60))}` : ""}${cls}`);
+            const fields = item.fields || [];
+            for (const field of fields.slice(0, 12)) {
+              const all = field.values || [];
+              const values = all.slice(0, 3).map((value) => JSON.stringify(line(value, 60)));
+              const more = all.length > 3 ? ` … +${all.length - 3} more values` : "";
+              bits.push(`  ${line(field.slot, 60)}=${values.join(" ") || "—"}${more}`);
+            }
+            if (fields.length > 12) bits.push(`  … +${fields.length - 12} more fields`);
+            const related = relatedTo(itemName);
+            if (related.length) {
+              bits.push(`  axioms (${related.length}):`);
+              bits.push(...related.slice(0, 12).map((entry) => `    ${formatAxiom(entry)}`));
+              if (related.length > 12) bits.push(`    … +${related.length - 12} more`);
+            }
+            const pairs = (inferred.types || []).filter((pair) => pair[0] === itemName);
+            if (pairs.length) {
+              bits.push(`  inferred types (by ${engine.engine || resolved}, not asserted):`);
+              bits.push(...pairs.slice(0, 12).map((pair) => `    ${pair[0]} -> ${pair[1]}`));
+            }
+            const same = (inferred.sameAs || []).filter(
+              (pair) => Array.isArray(pair) && (pair[0] === itemName || pair[1] === itemName),
+            );
+            if (same.length) {
+              bits.push(`  inferred sameAs (by ${engine.engine || resolved}, not asserted):`);
+              bits.push(...same.slice(0, 12).map((pair) => `    ${pair[0]} <-> ${pair[1]}`));
+            }
+          }
+        }
+        // 字符预算：先把尾部（更多匹配 + reasoning 状态行）留出来，正文超了就从
+        // 末尾往回砍 —— 别让 clip() 把出处信息一起切掉。
+        const tail = [];
+        if (found.length > 3) tail.push(`… +${found.length - 3} more matches; narrow the name`);
+        const pending = (reasoning.pending || []).join(",");
+        const reasoningLine = reasoning.resolved
+          ? `reasoning: resolved=${resolved}${engine.skipped ? ` skipped=${line(engine.skipped, 80)}` : ""}${
+              pending ? ` pending=${pending} (panel_ontology_reason)` : ""
+            }`
+          : "reasoning: not available";
+        tail.push("", reasoningLine);
+        const tailText = tail.join("\n");
+        let used = 0;
+        const kept = [];
+        for (const bit of bits) {
+          if (kept.length && used + 1 + bit.length + 1 + tailText.length > MAX_RESULT_CHARS) {
+            kept.push(`… (${bits.length - kept.length} lines cut to keep the summary)`);
+            break;
+          }
+          kept.push(bit);
+          used += 1 + bit.length;
+        }
+        kept.push(...tail);
+        return clip(kept.join("\n"));
       },
     },
     {

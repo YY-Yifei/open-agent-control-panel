@@ -203,7 +203,7 @@ stateless 下每轮必须自带 `history`。存浏览器，后端零改动，**v
 
 ---
 
-## 4. 能力目录（声明 34 + 隐藏 1）
+## 4. 能力目录（声明 37 + 隐藏 1）
 
 命名全部合协议正则 `^[a-z][a-z0-9_]{0,63}$`。
 
@@ -225,6 +225,13 @@ stateless 下每轮必须自带 `history`。存浏览器，后端零改动，**v
 > 2026-12-29 同一能力多读一层：卡片扩展 params 多认一个 `instances`（JSON-LD 实例图），
 > 查看器与 `panel_get_agent_ontology` 一起显示**实例层**（个体及其字段）—— 仍是 read 档，
 > 仍是同一个工具、同一个过滤器（`web/ontology.js`），声明数不变（34）。
+> 2026-12-29 增补 3 个 read 档本体推理工具 —— `panel_ontology_axioms`（公理层，可按 kind / q 过滤）、
+> `panel_ontology_reason`（跑推理：一致性 / 不可满足类 / 冲突 / 推断，`engine=auto|rl|dl`）、
+> `panel_ontology_query`（查一个类 / 槽位 / 个体：定义 + 相关公理 + 对它的推断）—— 故为 37 声明
+> （read 29 + act 5 + destroy 2 + delegate 1）。三者**全是 read 档**：推理是派生的计算，不改任何数据；
+> 成本守卫（triples 上限、超时、按 `(graph sha, engine, version)` 缓存）在服务端。
+> `panel_get_agent_ontology` 的输出同时多了一段 `reasoning`（引擎可用性 / 解析结果 / RL 基线 / 未算的引擎），
+> 以及模型里的 `axioms` 公理层。默认引擎是「宿主能跑 DL 就用 DL，否则 RL」，结果里写明是哪种、为什么。
 
 ### 4.1 前端原生（13 个：12 read + 1 act）—— 只有浏览器能做
 
@@ -260,7 +267,7 @@ police 的一直是「**会不会动数据**」，不是「会不会动像素」
   （一个在 CSS、一个在 JS）迟早会不一致，而那种不一致的表现是「拖到某个宽度，
   抽屉突然盖住正文」。
 
-### 4.2 经面板 REST（15 个声明）—— 前端 fetch 后端
+### 4.2 经面板 REST（18 个声明）—— 前端 fetch 后端
 
 | function | 后端端点 | 档 |
 |---|---|---|
@@ -268,7 +275,10 @@ police 的一直是「**会不会动数据**」，不是「会不会动像素」
 | `panel_search(q, scope)` | `GET /search`（**新增，只读**） | read |
 | `panel_list_agents(q, status, limit)` | `GET /agents` | read |
 | `panel_get_agent(id)` | `GET /agents/{id}` | read |
-| `panel_get_agent_ontology(id, q?)` | `GET /agents/{id}/ontology`（定义层 + 实例层） | read |
+| `panel_get_agent_ontology(id, q?)` | `GET /agents/{id}/ontology`（定义层 + 实例层 + 公理层计数 + 推理基线） | read |
+| `panel_ontology_axioms(id, kind?, q?, limit?)` | `GET /agents/{id}/ontology/axioms`（公理层：restriction / equivalence / disjoint / classExpression / property / individual / import） | read |
+| `panel_ontology_reason(id, engine?, detail?)` | `GET /agents/{id}/ontology/reason`（一致性 / 不可满足类 / 冲突 / 推断；`engine=auto｜rl｜dl`） | read |
+| `panel_ontology_query(id, kind, name)` | `GET /agents/{id}/ontology`（聚焦一个类 / 槽位 / 个体：定义 + 相关公理 + 推断） | read |
 | `panel_list_sessions(agent_id, limit)` | `GET /sessions` | read |
 | `panel_get_session(id, limit)` | `GET /sessions/{id}` | read |
 | `panel_list_tasks(state, limit)` | `GET /tasks` | read |
@@ -281,7 +291,7 @@ police 的一直是「**会不会动数据**」，不是「会不会动像素」
 | `panel_delete_session(id)` | `DELETE /sessions/{id}` | **destroy · 确认门** |
 | `panel_delete_agent(id)` | `DELETE /agents/{id}` | **destroy · 确认门** |
 
-> 15 行里只有 `search` 与 `db/*` 需要新增后端端点（`search` 是三处 `LIKE`，只读，各限 200 行）。
+> 18 行里只有 `search`、`db/*` 与本体推理三件（axioms / reason）需要新增后端端点（`search` 是三处 `LIKE`，只读，各限 200 行）。
 > **它的 JEV 分布很弱（yes 0.62 / no 0.38，confidence 0.24）**，我采纳的理由不是概率，
 > 而是需求方把「查找」与「统计」「切换主题」并列点名 —— 而跨 agent 检索前端做不了。
 
@@ -354,8 +364,8 @@ agent 的链。发帖的每一次都卡在用户眼前 —— 确认门里是**�
 | `panel_send_message` | 不是删掉，是**默认不声明**（§4.4） | 0 行，改策略 |
 
 `--agent-policy` 决定**声明期就减面**：`read` 策略下，act 与 destroy 根本不出现在
-declare 里。四档：`read`（12+10+4=26）/ `act`（+5=31，默认；3 个 `panel_*` + 1 个
-`ui_attach` + 1 个 `community_publish`）/ `all`（+2=33）/ `delegate`（+1=34，首版不默认声明）。
+declare 里。四档：`read`（29，含 2026-12-29 的 3 个本体 read 工具）/ `act`（+5=34，默认；3 个 `panel_*`
++ 1 个 `ui_attach` + 1 个 `community_publish`）/ `all`（+2=36）/ `delegate`（+1=37，首版不默认声明）。
 
 ### 4.6 准入判据：一个页面功能该不该也成为一个 function
 

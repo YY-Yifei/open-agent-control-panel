@@ -39,6 +39,14 @@ dependencies = [
     # LinkML ontologies are YAML; PyYAML is the only new dependency the
     # ontology view brings, and it is pure Python (wheels for every platform).
     "pyyaml>=6.0",
+    # OWL is an RDF graph, not a table: rdflib reads every serialization
+    # (Turtle / RDF/XML / JSON-LD / N-Triples) and is what the reasoners take.
+    "rdflib>=7.0",
+    # OWL 2 RL: pure Python, no JVM — the always-available reasoner.
+    "owlrl>=7.0",
+    # OWL 2 DL (HermiT): the default when a JVM is present. Importing it does
+    # not need Java; without a JVM the panel falls back to RL and says so.
+    "owlready2>=0.46",
 ]
 
 [project.optional-dependencies]

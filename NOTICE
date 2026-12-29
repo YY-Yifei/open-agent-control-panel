@@ -12,3 +12,14 @@ neither modifies nor redistributes it.
 
 This product includes software developed by third parties under the terms of
 the Apache License, Version 2.0. See the LICENSE file for the full license text.
+
+The ontology reader and reasoner use third-party libraries installed as
+separate dependencies:
+
+* rdflib (BSD-3-Clause) — https://github.com/RDFLib/rdflib
+* owlrl (Apache-2.0) — https://github.com/RDFLib/OWL-RL
+* owlready2 (LGPL-3.0) — https://bitbucket.org/jibalamy/owlready2
+
+owlready2 is used as an unmodified library and is not redistributed by this
+project; it bundles the HermiT OWL 2 DL reasoner, which requires a Java
+runtime to be present on the host.

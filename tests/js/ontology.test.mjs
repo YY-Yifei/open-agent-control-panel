@@ -11,7 +11,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 const WEB = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "oacp", "web");
-const { ontologyFilter } = await import(pathToFileURL(join(WEB, "ontology.js")).href);
+const { formatAxiom, ontologyAxioms, ontologyFilter } = await import(
+  pathToFileURL(join(WEB, "ontology.js")).href,
+);
 
 const MODEL = {
   classes: [
@@ -111,12 +113,85 @@ test("no match is an empty answer, not the whole model", () => {
 
 test("a model with missing arrays filters to empty instead of throwing", () => {
   const out = ontologyFilter({}, "x");
-  assert.deepEqual(out, { needle: "x", classes: [], slots: [], enums: [], individuals: [] });
+  assert.deepEqual(out, { needle: "x", classes: [], slots: [], enums: [], individuals: [], axioms: [] });
   assert.deepEqual(ontologyFilter(null, ""), {
     needle: "",
     classes: [],
     slots: [],
     enums: [],
     individuals: [],
+    axioms: [],
   });
+});
+
+test("an empty query keeps every axiom; the axiom list is flattened with a category", () => {
+  const model = {
+    axioms: {
+      restrictions: [{ onClass: "Person", onProperty: "name", kind: "minCardinality", value: 1, filler: "" }],
+      equivalences: [{ left: "Human", right: { op: "intersectionOf", of: [{ op: "class", of: ["Person"] }, { op: "class", of: ["Agent"] }] } }],
+      disjoints: [["Person", "Robot"]],
+      classExpressions: [{ id: "Parent", op: "unionOf", of: [{ op: "class", of: ["Mother"] }] }],
+      propertyAxioms: {
+        subPropertyOf: [["knows", "relatedTo"]],
+        inverseOf: [["hasParent", "hasChild"]],
+        characteristics: [{ property: "knows", kind: "transitive" }],
+        chains: [{ property: "hasGrandparent", chain: ["hasParent", "hasParent"] }],
+      },
+      individualAxioms: { sameAs: [["a", "b"]], differentFrom: [["a", "c"]] },
+      imports: [{ iri: "https://example.org/base", status: "ok", detail: "" }],
+    },
+  };
+  const items = ontologyAxioms(model);
+  assert.equal(items.filter((item) => item.category === "restriction").length, 1);
+  assert.equal(items.filter((item) => item.category === "equivalence").length, 1);
+  assert.equal(items.filter((item) => item.category === "disjoint").length, 1);
+  assert.equal(items.filter((item) => item.category === "classExpression").length, 1);
+  assert.equal(items.filter((item) => item.category === "property").length, 4);
+  assert.equal(items.filter((item) => item.category === "individual").length, 2);
+  assert.equal(items.filter((item) => item.category === "import").length, 1);
+  assert.equal(ontologyAxioms({}).length, 0);
+  assert.equal(ontologyAxioms(null).length, 0);
+});
+
+test("formatAxiom reads a restriction, an equivalence and a disjointness the same way the panel does", () => {
+  assert.equal(
+    formatAxiom({ category: "restriction", onClass: "Person", onProperty: "name", kind: "minCardinality", value: 1 }),
+    "restriction Person.name minCardinality 1",
+  );
+  assert.equal(
+    formatAxiom({ category: "restriction", onProperty: "name", kind: "maxCardinality", value: 1 }),
+    "restriction name maxCardinality 1",
+  );
+  assert.equal(
+    formatAxiom({ category: "equivalence", left: "Human", right: { op: "class", of: ["Person"] } }),
+    "equivalence Human == Person",
+  );
+  assert.equal(formatAxiom({ category: "disjoint", value: ["Person", "Robot"] }), "disjoint Person, Robot");
+  assert.equal(
+    formatAxiom({ category: "property", axiom: "subPropertyOf", value: ["knows", "relatedTo"] }),
+    "property subPropertyOf knows, relatedTo",
+  );
+  assert.equal(
+    formatAxiom({ category: "import", iri: "https://example.org/base", status: "ok", detail: "" }),
+    "import https://example.org/base ok",
+  );
+  // An entry no category claims still renders something a reader can see.
+  assert.match(formatAxiom({ category: "mystery", x: 1 }), /mystery/);
+});
+
+test("an axiom is found through the text the panel shows for it", () => {
+  const model = {
+    axioms: {
+      restrictions: [{ onClass: "Person", onProperty: "birthDate", kind: "maxCardinality", value: 1 }],
+      disjoints: [["Person", "Robot"]],
+    },
+  };
+  assert.deepEqual(
+    ontologyFilter(model, "birthdate").axioms.map(formatAxiom),
+    ["restriction Person.birthDate maxCardinality 1"],
+  );
+  assert.equal(ontologyFilter(model, "robot").axioms.length, 1);
+  assert.deepEqual(ontologyFilter(model, "zzz").axioms, []);
+  // A model without an axiom section answers an empty list, not undefined.
+  assert.deepEqual(ontologyFilter({ classes: [] }, "x").axioms, []);
 });

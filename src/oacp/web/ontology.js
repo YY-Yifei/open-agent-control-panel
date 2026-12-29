@@ -32,13 +32,113 @@ function lowerFieldValues(item) {
   return values;
 }
 
+/** 一个类表达式的读法：命名类写名字，其它写 `op(...)`。 */
+export function expressionText(part) {
+  if (!part || typeof part !== "object") return String(part ?? "");
+  const op = String(part.op || "?");
+  const of = (part.of || []).map((item) => expressionText(item));
+  if (op === "class") return of.join("");
+  if (op === "restriction") {
+    const count = part.value === null || part.value === undefined ? "" : ` ${part.value}`;
+    const filler = part.filler ? ` ${expressionText(part.filler)}` : "";
+    return `restriction(${part.onProperty || "?"} ${part.kind || "?"}${count}${filler})`;
+  }
+  return `${op}(${of.join(", ")})`;
+}
+
+/** 一条公理的读法（查看器公理区与助手同一套词）。 */
+export function formatAxiom(item) {
+  const category = String((item && item.category) || "");
+  const value = item && item.value;
+  const list = Array.isArray(value) ? value.map((part) => String(part)).join(", ") : "";
+  if (category === "restriction") {
+    const scope = item.onClass ? `${item.onClass}.` : "";
+    const count = item.value === null || item.value === undefined ? "" : ` ${item.value}`;
+    const filler = item.filler ? ` ${expressionText(item.filler)}` : "";
+    return `restriction ${scope}${item.onProperty} ${item.kind || "?"}${count}${filler}`;
+  }
+  if (category === "equivalence") {
+    return `equivalence ${item.left} == ${expressionText(item.right)}`;
+  }
+  if (category === "disjoint") return `disjoint ${list}`;
+  if (category === "classExpression") {
+    return `${item.id} ${item.op || "?"}(${(item.of || []).map((part) => expressionText(part)).join(", ")})`;
+  }
+  if (category === "property") {
+    if (item.axiom === "chains") {
+      const chain = Array.isArray(value && value.chain) ? value.chain.join(" + ") : "";
+      return `property chain ${(value && value.property) || "?"} <- ${chain}`;
+    }
+    if (item.axiom === "characteristics") {
+      return `property ${(value && value.property) || "?"} ${(value && value.kind) || "?"}`;
+    }
+    return `property ${item.axiom || "?"} ${Array.isArray(value) ? list : JSON.stringify(value)}`;
+  }
+  if (category === "individual") {
+    return `individual ${item.axiom || "?"} ${Array.isArray(value) ? list : JSON.stringify(value)}`;
+  }
+  if (category === "import") {
+    return `import ${item.iri} ${item.status || "?"}${item.detail ? ` (${item.detail})` : ""}`;
+  }
+  return `${category || "axiom"} ${JSON.stringify(item)}`;
+}
+
+/** 把 `model.axioms` 摊平成一列带 `category` 的公理（与后端 `_flatten_axioms` 同一形状）。 */
+export function ontologyAxioms(model) {
+  const axioms = (model && model.axioms) || {};
+  const items = [];
+  const list = (value) => (Array.isArray(value) ? value : []);
+  for (const entry of list(axioms.restrictions)) items.push({ category: "restriction", ...entry });
+  for (const entry of list(axioms.equivalences)) items.push({ category: "equivalence", ...entry });
+  for (const pair of list(axioms.disjoints)) items.push({ category: "disjoint", value: pair });
+  for (const entry of list(axioms.classExpressions)) {
+    items.push({ category: "classExpression", ...entry });
+  }
+  const propertyAxioms = axioms.propertyAxioms || {};
+  for (const name of ["subPropertyOf", "inverseOf", "chains", "characteristics"]) {
+    for (const entry of list(propertyAxioms[name])) {
+      items.push({ category: "property", axiom: name, value: entry });
+    }
+  }
+  const individualAxioms = axioms.individualAxioms || {};
+  for (const name of ["sameAs", "differentFrom"]) {
+    for (const entry of list(individualAxioms[name])) {
+      items.push({ category: "individual", axiom: name, value: entry });
+    }
+  }
+  for (const entry of list(axioms.imports)) items.push({ category: "import", ...entry });
+  return items;
+}
+
+// 搜索框每敲一个字都会跑 ontologyFilter：按 model 缓存摊平后的公理索引（已小写），
+// 免得每次按键都把整层公理重新摊平、重新序列化。
+const axiomIndexCache = new WeakMap();
+
+function axiomIndex(model) {
+  // Keyed on `model.axioms`, not the wrapper: the viewer rebuilds the wrapper
+  // (ontologyModel) on every keystroke, while the axioms object is the same one.
+  const axioms = model && typeof model === "object" ? model.axioms : null;
+  if (!axioms || typeof axioms !== "object") return [];
+  const cached = axiomIndexCache.get(axioms);
+  if (cached) return cached;
+  const index = ontologyAxioms(model).map((item) => ({
+    item,
+    // Same yardstick as the backend's /ontology/axioms?q=: the item's own JSON.
+    text: JSON.stringify(item).toLowerCase(),
+  }));
+  axiomIndexCache.set(axioms, index);
+  return index;
+}
+
 /**
- * 按 q 过滤一个归一化本体模型，返回 `{needle, classes, slots, enums, individuals}`。
+ * 按 q 过滤一个归一化本体模型，返回
+ * `{needle, classes, slots, enums, individuals, axioms}`。
  *
  * 类还要按**它自己的槽位**匹配：搜索框许诺的是「类、槽位、枚举、实例」，而槽位在
  * 页面上挂在类下面显示 —— 查一个槽位名却什么都不出来，就是那句话在撒谎。
  * 槽位单独也列（有的本体有没被任何类引用的槽位）。个体按它的 id、类、字段名
- * 与字段值匹配 —— 查一个字段值（例如个体叫什么）也该把它找出来。
+ * 与字段值匹配 —— 查一个字段值（例如个体叫什么）也该把它找出来。公理按渲染后
+ * 的文本与它自己的 JSON 匹配 —— 与后端 /ontology/axioms?q= 同一把尺子。
  */
 export function ontologyFilter(model, query) {
   const needle = String(query || "").trim().toLowerCase();
@@ -50,6 +150,9 @@ export function ontologyFilter(model, query) {
   const classById = new Map(classes.map((item) => [item.id, item]));
   return {
     needle,
+    axioms: axiomIndex(model)
+      .filter((entry) => !needle || entry.text.includes(needle))
+      .map((entry) => entry.item),
     classes: classes.filter((item) => {
       const own = (item.slots || []).flatMap((id) => termsById(slotById, id));
       return hit(needle, item.id, item.label, item.description, ...(item.slots || []), ...own);

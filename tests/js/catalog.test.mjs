@@ -146,7 +146,7 @@ function notifySnapshot(overrides = {}) {
 test("every declaration is a legal name with an object schema, and none repeat", () => {
   const { api, ui } = fakeHost();
   const catalog = createCatalog({ api, ui, policy: "delegate" });
-  assert.equal(catalog.declarations.length, 34);
+  assert.equal(catalog.declarations.length, 37);
   const names = catalog.declarations.map((item) => item.name);
   assert.equal(new Set(names).size, names.length, "duplicate function name");
   for (const declaration of catalog.declarations) {
@@ -163,7 +163,7 @@ test("the policy decides what is even declared", () => {
   for (const policy of ["read", "act", "all", "delegate"]) {
     sizes[policy] = createCatalog({ api, ui, policy }).declarations.length;
   }
-  assert.deepEqual(sizes, { read: 26, act: 31, all: 33, delegate: 34 });
+  assert.deepEqual(sizes, { read: 29, act: 34, all: 36, delegate: 37 });
   // Inspection is `read` by construction, not by policy: the server opens the
   // file with mode=ro + query_only, so a write fails inside SQLite.
   const read = createCatalog({ api, ui, policy: "read" }).names;
@@ -1782,4 +1782,183 @@ test("ui_open carries kind=ontology through to the page", async () => {
   });
   assert.equal(result.status, "ok");
   assert.deepEqual(calls.find((call) => call.open !== undefined), { open: "ontology:a_1" });
+});
+
+test("panel_ontology_axioms lists axioms, counts and says what was cut", async () => {
+  const payload = {
+    kind: "all",
+    total: 45,
+    counts: { restriction: 30, equivalence: 10, disjoint: 5 },
+    truncated: true,
+    items: [
+      { category: "restriction", onClass: "Person", onProperty: "name", kind: "minCardinality", value: 1, filler: null },
+      { category: "disjoint", value: ["Person", "Organization"] },
+    ],
+  };
+  const { api, ui, calls } = fakeHost({
+    api: async (path) =>
+      path.includes("/ontology/axioms")
+        ? payload
+        : { state: "declared", sources: [], model: { counts: { classes: 1 } }, warnings: [] },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "panel_ontology_axioms",
+    arguments: { id: "a_1", kind: "restriction" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  const axiomsCall = calls.find((call) => /\/ontology\/axioms\?/.test(call.path));
+  assert.ok(axiomsCall, "the axioms endpoint was called");
+  assert.match(axiomsCall.path, /kind=restriction/);
+  const text = result.parts[0].text;
+  assert.match(text, /axioms kind=all total=45/);
+  assert.match(text, /counts\(all\): disjoint=5 equivalence=10 restriction=30/);
+  assert.match(text, /restriction Person\.name minCardinality 1/);
+  assert.match(text, /disjoint Person, Organization/);
+  assert.match(text, /\+43 more/);
+});
+
+test("panel_ontology_reason reports the engine, consistency and the fallback reason", async () => {
+  const payload = {
+    requested: "auto",
+    resolved: "rl",
+    engineSource: "fallback",
+    fallbackReason: "dl unavailable: no java",
+    available: { rl: { ok: true, engine: "owlrl", version: "7.1.4" }, dl: { ok: false, reason: "no java" } },
+    default: "rl",
+    triples: 120,
+    pending: [],
+    byEngine: {
+      rl: {
+        engine: "owlrl",
+        engineVersion: "7.1.4",
+        consistent: true,
+        unsatisfiable: [],
+        conflicts: [],
+        counts: { inferredTypes: 3, inferredHierarchy: 2, inferredSameAs: null },
+        inferred: { types: [["alice", "Agent"]], hierarchy: [["Human", "Agent"]] },
+        durationMs: 12,
+      },
+    },
+  };
+  const { api, ui, calls } = fakeHost({ api: async () => payload });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "panel_ontology_reason",
+    arguments: { id: "a_1", detail: "types" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.match(calls[0].path, /\/api\/panel\/agents\/a_1\/ontology\/reason\?/);
+  const text = result.parts[0].text;
+  assert.match(text, /resolved=rl source=fallback/);
+  assert.match(text, /fallback: dl unavailable: no java/);
+  assert.match(text, /\[rl\] engine=owlrl 7\.1\.4 consistent=true/);
+  assert.match(text, /inferred types \(by owlrl — not asserted\)/);
+  assert.match(text, /alice -> Agent/);
+});
+
+test("panel_ontology_reason reads the engine that ran and says when it was skipped", async () => {
+  const payload = {
+    requested: "auto",
+    resolved: "dl",
+    engineSource: "fallback",
+    available: { rl: { ok: true, engine: "owlrl" }, dl: { ok: true, engine: "hermit" } },
+    default: "dl",
+    triples: 99999,
+    pending: [],
+    byEngine: {
+      rl: {
+        engine: "owlrl",
+        skipped: "too_large: 99999 triples > 100000",
+        counts: {},
+      },
+    },
+  };
+  const { api, ui } = fakeHost({ api: async () => payload });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "panel_ontology_reason",
+    arguments: { id: "a_1", detail: "types" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  const text = result.parts[0].text;
+  // resolved=dl 但 byEngine 里只有 rl：读真正跑过的那个，并说出它是被跳过的。
+  assert.match(text, /inferred types: not computed — rl skipped: too_large/);
+  assert.doesNotMatch(text, /inferred types: \(none\)/);
+});
+
+test("panel_ontology_query finds a class with its axioms and inferred hierarchy", async () => {
+  const payload = {
+    state: "declared",
+    sources: [{ format: "owl", url: "https://agent.example.com/o.ttl", status: "ok", bytes: 10 }],
+    model: {
+      counts: { classes: 1, slots: 0, enums: 0, individuals: 0 },
+      classes: [{ id: "Human", label: "Human", description: "", parents: ["Person"], slots: [] }],
+      slots: [],
+      enums: [],
+      individuals: [],
+      axioms: {
+        restrictions: [],
+        equivalences: [
+          {
+            left: "Human",
+            right: {
+              op: "intersectionOf",
+              of: [{ op: "class", of: ["Person"] }, { op: "class", of: ["Agent"] }],
+            },
+          },
+        ],
+        disjoints: [],
+        classExpressions: [],
+        propertyAxioms: {},
+        individualAxioms: {},
+        imports: [],
+      },
+      reasoning: {
+        resolved: "rl",
+        byEngine: {
+          rl: {
+            engine: "owlrl",
+            consistent: true,
+            unsatisfiable: [],
+            conflicts: [],
+            inferred: { hierarchy: [["Human", "Agent"]], types: [] },
+          },
+        },
+        pending: [],
+      },
+    },
+    warnings: [],
+  };
+  const { api, ui, calls } = fakeHost({ api: async () => payload });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "panel_ontology_query",
+    arguments: { id: "a_1", kind: "class", name: "Human" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.equal(calls[0].path, "/api/panel/agents/a_1/ontology");
+  const text = result.parts[0].text;
+  assert.match(text, /class Human/);
+  assert.match(text, /equivalence Human == intersectionOf\(Person, Agent\)/);
+  assert.match(text, /inferred hierarchy \(by owlrl, not asserted\)/);
+  assert.match(text, /Human -> Agent/);
+  assert.match(text, /reasoning: resolved=rl/);
+});
+
+test("panel_ontology_query says the model is missing instead of claiming no match", async () => {
+  const payload = { state: "declared", sources: [], model: null, warnings: [] };
+  const { api, ui } = fakeHost({ api: async () => payload });
+  const catalog = createCatalog({ api, ui, policy: "read" });
+  const result = await catalog.execute({
+    name: "panel_ontology_query",
+    arguments: { id: "a_1", kind: "class", name: "Person" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.match(result.parts[0].text, /model: not available/);
 });

@@ -6,6 +6,44 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **OWL is now read as a graph, not as a class–property table.** The OWL reader goes
+  through rdflib, so Turtle, RDF/XML, JSON-LD and N-Triples all read, and the parts of
+  OWL that used to vanish are kept in a new `axioms` section of the normalized model:
+  `owl:Restriction` blank nodes (a `minCardinality` now also sets `required`, a
+  `maxCardinality` sets `multivalued`), `owl:equivalentClass`, `disjointWith` /
+  `AllDisjointClasses`, `unionOf` / `intersectionOf` / `complementOf`,
+  `subPropertyOf`, `inverseOf`, property characteristics, `propertyChainAxiom`,
+  `sameAs` / `differentFrom`. Multi-domain / multi-range, multilingual labels
+  (`labels: [{lang, value}]`), individuals with blank-node values and implicit classes
+  are kept too; anything the reader cannot place becomes a warning instead of
+  disappearing. `owl:imports` is followed by the service within bounds (depth 2, a byte
+  budget, cycle detection, the same guarded fetcher as cards) — a merged graph is kept
+  in `agent_ontologies.graph` (schema 13).
+- **An OWL 2 reasoner, DL by default and RL on any host.** `ontology/reason.py` adds
+  two engines over the same answer shape: **OWL 2 DL** through HermiT (`owlready2`,
+  needs a JVM) and **OWL 2 RL** through `owlrl` (pure Python, always available). The
+  default is `auto`: when the host can run DL (probed by actually classifying a smoke
+  ontology, not by importing a module) DL is the default, otherwise RL runs and the
+  answer says why it fell back. `?reason=rl|dl|auto` (and the `ontology.reasoner`
+  setting) switch per request; an explicit `dl` on a host without one answers 503
+  `ontology_reasoner_unavailable` rather than quietly substituting RL. Results are
+  cached per `(graph digest, engine, engine version)` so the two never overwrite each
+  other, an inconsistency is a result (`consistent: false`, unsatisfiable classes,
+  conflicts) rather than an error, and a graph over the triple cap or a reasoner that
+  runs too long is reported as `skipped` with the reason.
+- **The ontology viewer and the assistant both see the axiom and reasoning layers.**
+  The viewer gains an "公理 / Axioms" section, an engine badge with a consistency
+  banner (unsatisfiable classes, conflicts, fallback reason, skipped, disagreement
+  between RL and DL — DL wins and the difference is kept), and the search box filters
+  axioms too. Three new `read`-tier assistant tools — `panel_ontology_axioms`,
+  `panel_ontology_reason`, `panel_ontology_query` — plus the extended
+  `panel_get_agent_ontology` expose the same view, marking every inferred statement as
+  inferred and naming the engine that derived it. New routes:
+  `GET /agents/{id}/ontology?reason=`, `/ontology/axioms`, `/ontology/reason`.
+  Declarations go from 34 to 37 (`read` 29 / `act` 5 / `destroy` 2 / `delegate` 1).
+
 ## [0.24.0] — 2026-12-29
 
 ### Added

@@ -159,6 +159,29 @@ class Settings:
     #: would be a worse answer than pointing at the deployment itself.
     community_contact: str = ""
 
+    # OWL reasoning. ``auto`` prefers OWL 2 DL (HermiT via owlready2) when the
+    # host can actually run it and falls back to OWL 2 RL (owlrl) otherwise;
+    # ``rl`` / ``dl`` pin the engine. A per-request ``?reason=`` overrides this,
+    # and an explicit ``dl`` on a host without a JVM answers 503 rather than
+    # quietly substituting RL — the two engines answer different questions.
+    ontology_reasoner: str = "auto"
+    #: Largest graph each engine is asked to reason over. The un-prefixed two
+    #: are **DL's** caps (HermiT is the expensive one); an RL cap carries the
+    #: ``rl`` infix. Above its cap a result says ``skipped`` (``too_large``).
+    ontology_max_triples: int = 20_000
+    ontology_rl_max_triples: int = 100_000
+    #: Wall-clock limits: RL runs under a watchdog thread too, but a closure
+    #: already under way cannot be interrupted; DL runs in a daemon thread and
+    #: is abandoned (the request still answers). Un-prefixed = DL.
+    ontology_reason_timeout: float = 20.0
+    ontology_rl_timeout: float = 5.0
+    # owl:imports resolution: off switch, hop limit, and the total bytes the
+    # panel will pull for one source's closure. Refused or over-budget imports
+    # are recorded as such in the model, never dropped silently.
+    ontology_imports: bool = True
+    ontology_import_depth: int = 2
+    ontology_import_bytes: int = 5_000_000
+
     user_agent: str = f"open-agent-control-panel/{__version__}"
 
     def __post_init__(self) -> None:
@@ -197,6 +220,17 @@ class Settings:
             raise ValueError("community_max_reply_depth must not be negative")
         if int(self.community_retention_seconds) < 0:
             raise ValueError("community_retention_seconds must not be negative")
+        reasoner = str(self.ontology_reasoner or "").strip().lower()
+        if reasoner not in {"auto", "rl", "dl"}:
+            raise ValueError("ontology_reasoner must be one of ['auto', 'dl', 'rl']")
+        self.ontology_reasoner = reasoner
+        for name in ("ontology_max_triples", "ontology_rl_max_triples", "ontology_import_bytes"):
+            if int(getattr(self, name)) < 1:
+                raise ValueError(f"{name} must be at least 1")
+        if int(self.ontology_import_depth) < 0:
+            raise ValueError("ontology_import_depth must not be negative")
+        if float(self.ontology_reason_timeout) <= 0 or float(self.ontology_rl_timeout) <= 0:
+            raise ValueError("ontology reasoner timeouts must be positive")
 
     # ------------------------------------------------------------------ derived
 
@@ -294,9 +328,13 @@ def _coerce(name: str, raw: str) -> Any:
         "community_posts_per_hour_per_key",
         "community_posts_per_hour_per_ip",
         "community_retention_seconds",
+        "ontology_max_triples",
+        "ontology_rl_max_triples",
+        "ontology_import_depth",
+        "ontology_import_bytes",
     }:
         return int(raw)
-    if name == "a2a_timeout":
+    if name in {"a2a_timeout", "ontology_reason_timeout", "ontology_rl_timeout"}:
         return float(raw)
     if name in {
         "allow_private_agents",
@@ -307,6 +345,7 @@ def _coerce(name: str, raw: str) -> Any:
         "agent_enabled",
         "community_enabled",
         "community_removal",
+        "ontology_imports",
     }:
         return _as_bool(raw)
     return raw
