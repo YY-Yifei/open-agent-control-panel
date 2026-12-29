@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.25.0] — 2026-12-30
+
 ### Added
 
 - **OWL is now read as a graph, not as a class–property table.** The OWL reader goes
