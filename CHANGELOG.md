@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.27.0] — 2026-12-30
+
 ### Added
 
 - **LinkML schemas are read as multi-module, not as one self-contained YAML.**
