@@ -6,6 +6,30 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **LinkML schemas are read as multi-module, not as one self-contained YAML.**
+  `imports:` is now followed and merged: `parse_linkml_module` names a document's
+  imports and the prefixes they may expand through, and the service resolves them
+  within the same bounds as `owl:imports` (depth `ontology_import_depth`,
+  `ontology_import_bytes`, `IMPORT_LIMIT` documents, a 30 s wall clock, cycle
+  detection) through the same guarded, byte-capped fetcher. A bare module name
+  (`imports: [base]`) is read as a sibling path — tried as `base.yaml`, `base.yml`
+  and finally as written; a `prefix:rest` reference expands through the document's
+  `prefixes:`; `linkml:types` and friends are built-ins and are never fetched
+  (`{"iri": "linkml:types", "status": "ok", "detail": "builtin"}`). An umbrella
+  schema that carries nothing but `imports:` is a schema, not a parse error.
+  The root document is merged first, so its labels and descriptions win while
+  imported modules add their classes, slots and enums; a name both declare is
+  warned about (`_linkml_conflicts`) instead of one wording vanishing quietly.
+  Every import lands in `axioms.imports` — the resolved URL when it resolved, the
+  reference as written when it did not, and a reason (`fetch failed`,
+  `byte budget exceeded`, `depth limit reached`, `parse failed`, …) otherwise.
+- A LinkML slot a class only *names* (never declares) is now marked `implicit`
+  and the merge lets a real declaration replace that placeholder — merging
+  root-first would otherwise have let a bare reference hide the slot an imported
+  module defines. `parse_linkml_module` is exported from `oacp.ontology`.
+
 ## [0.26.0] — 2026-12-30
 
 ### Added

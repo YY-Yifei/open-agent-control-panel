@@ -23,6 +23,7 @@ from .parse import (
     merge_models,
     parse_instances,
     parse_linkml,
+    parse_linkml_module,
     parse_owl,
 )
 
@@ -33,5 +34,6 @@ __all__ = [
     "merge_models",
     "parse_instances",
     "parse_linkml",
+    "parse_linkml_module",
     "parse_owl",
 ]

@@ -13,7 +13,7 @@ around. Warnings never fail a document: a half-readable ontology still shows.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, NamedTuple
 
 from .rdf import RdfError, parse_rdf
 from .turtle import OWL, RDF, RDFS, XSD, Term, TurtleError
@@ -85,6 +85,14 @@ def _recount(model: dict[str, Any]) -> dict[str, Any]:
 
 # ----------------------------------------------------------------------- LinkML
 
+class LinkmlModule(NamedTuple):
+    """One parsed LinkML document: its model, warnings, imports and prefixes."""
+
+    model: dict[str, Any]
+    warnings: list[str]
+    imports: list[str]
+    prefixes: dict[str, str]
+
 
 def _text(value: Any) -> str:
     """A trimmed string, or ``""`` for anything that is not a string."""
@@ -112,8 +120,13 @@ def _linkml_slot(name: str, body: Any) -> dict[str, Any]:
     }
 
 
-def parse_linkml(text: str) -> tuple[dict[str, Any], list[str]]:
-    """Read a LinkML schema (YAML) into the normalized model.
+def parse_linkml_module(text: str) -> LinkmlModule:
+    """Read one LinkML module (YAML) — its ``imports:`` are named, not followed.
+
+    A document may be nothing *but* ``imports:``: an umbrella schema is a schema.
+    The ``imports:`` and the ``prefixes:`` a reference may expand through come
+    back on the module so the caller can resolve them against the address this
+    document came from — one document is not assumed to be the whole schema.
 
     Raises:
         OntologyParseError: the YAML does not parse or is not a mapping.
@@ -131,13 +144,36 @@ def parse_linkml(text: str) -> tuple[dict[str, Any], list[str]]:
         raise OntologyParseError(f"{problem}{where}") from exc
     if not isinstance(document, dict):
         raise OntologyParseError("the YAML document is not a mapping")
-    if "classes" not in document and "slots" not in document and "enums" not in document:
-        raise OntologyParseError("no classes, slots or enums — this is not a LinkML schema")
+    if not any(key in document for key in ("classes", "slots", "enums", "imports")):
+        raise OntologyParseError("no classes, slots, enums or imports — this is not a LinkML schema")
 
     warnings: list[str] = []
     model = empty_model()
     model["title"] = _text(document.get("title")) or _text(document.get("name")) or _text(document.get("id"))
     model["description"] = _text(document.get("description"))
+
+    imports: list[str] = []
+    raw_imports = document.get("imports")
+    if isinstance(raw_imports, str):
+        # LinkML states a list; a single string is read as the one import it
+        # names, and the warning says the document did not follow its own shape.
+        warnings.append(f'imports: expected a list, reading "{raw_imports}" as one import')
+        raw_imports = [raw_imports]
+    if isinstance(raw_imports, list):
+        for item in raw_imports:
+            if isinstance(item, str) and item.strip():
+                ref = item.strip()
+                if ref not in imports:
+                    imports.append(ref)
+            elif item is not None:
+                warnings.append(f"imports: ignoring non-string entry {item!r}")
+    elif raw_imports is not None:
+        warnings.append("imports: expected a list of references, ignoring it")
+
+    prefixes: dict[str, str] = {}
+    for name, value in _mapping(document.get("prefixes")).items():
+        if isinstance(value, str) and value.strip():
+            prefixes[str(name)] = value.strip()
 
     slots: dict[str, dict[str, Any]] = {}
     for name, body in _mapping(document.get("slots")).items():
@@ -185,7 +221,9 @@ def parse_linkml(text: str) -> tuple[dict[str, Any], list[str]]:
                         class_slots.append(slot_id)
                     # A slot named by a class and never declared is still a slot:
                     # the UI must not silently drop the field from the class.
-                    slots.setdefault(slot_id, _linkml_slot(slot_id, {}))
+                    # It is a placeholder though — marked, so a real declaration
+                    # (possibly in an imported module) replaces it when merged.
+                    slots.setdefault(slot_id, {**_linkml_slot(slot_id, {}), "implicit": True})
         for attr_name, attr_body in _mapping(entry.get("attributes")).items():
             slot_id = str(attr_name)
             if slot_id not in slots:
@@ -205,9 +243,53 @@ def parse_linkml(text: str) -> tuple[dict[str, Any], list[str]]:
     model["classes"] = classes
     model["slots"] = list(slots.values())
     model["enums"] = enums
-    if not (classes or slots or enums):
+    if not (classes or slots or enums or imports):
         warnings.append("no classes, slots or enums were declared")
-    return _recount(model), warnings
+    return LinkmlModule(model=_recount(model), warnings=warnings, imports=imports, prefixes=prefixes)
+
+
+def linkml_import_records(
+    imports: list[str], followed: dict[str, dict[str, str]]
+) -> tuple[list[dict[str, str]], list[str]]:
+    """The ``axioms.imports`` records and warnings for one document's ``imports:``.
+
+    ``followed`` maps a reference to the record the caller resolved it to
+    (``{"iri": …, "status": …, "detail": …}``). A reference with no entry is
+    reported as not followed — the same treatment an ``owl:imports`` statement
+    gets when nothing resolved it. Nothing is dropped in silence: every import
+    lands in ``records``, and every one that did not resolve ok also warns.
+    """
+    records: list[dict[str, str]] = []
+    warnings: list[str] = []
+    for ref in imports:
+        record = followed.get(ref)
+        if record is None:
+            records.append({"iri": ref, "status": "unfollowed", "detail": ""})
+            warnings.append(f"linkml:imports not followed: {ref}")
+            continue
+        iri = str(record.get("iri") or ref)
+        status = str(record.get("status") or "error")
+        detail = str(record.get("detail") or "")
+        records.append({"iri": iri, "status": status, "detail": detail})
+        if status == "error":
+            warnings.append(f"linkml:imports {iri}: {detail}")
+    return records, warnings
+
+
+def parse_linkml(text: str) -> tuple[dict[str, Any], list[str]]:
+    """Read one LinkML schema (YAML) into the normalized model.
+
+    ``imports:`` are recorded in ``axioms.imports`` as not followed and warned
+    about: this reader sees one document. Following them is the service's job —
+    :func:`parse_linkml_module` names the imports, the service resolves them.
+
+    Raises:
+        OntologyParseError: the YAML does not parse or is not a mapping.
+    """
+    module = parse_linkml_module(text)
+    records, import_warnings = linkml_import_records(module.imports, {})
+    model = {**module.model, "axioms": {**module.model["axioms"], "imports": records}}
+    return model, list(module.warnings) + import_warnings
 
 
 # --------------------------------------------------------------------------- OWL
@@ -1257,20 +1339,24 @@ def merge_models(models: list[tuple[str, dict[str, Any]]]) -> tuple[dict[str, An
             if not isinstance(item, dict) or not item.get("id"):
                 continue
             slot_id = str(item["id"])
-            if slot_id in slots:
-                _carry_extra(slots[slot_id], item, _SLOT_EXTRA)
+            incoming = _slot_row(slot_id, item)
+            existing = slots.get(slot_id)
+            if existing is None:
+                slots[slot_id] = incoming
+                merged["slots"].append(incoming)
                 continue
-            existing = {
-                "id": slot_id,
-                "label": str(item.get("label") or slot_id),
-                "description": str(item.get("description") or ""),
-                "range": str(item.get("range") or ""),
-                "required": item.get("required") if isinstance(item.get("required"), bool) else None,
-                "multivalued": item.get("multivalued") if isinstance(item.get("multivalued"), bool) else None,
-            }
-            _carry_extra(existing, item, _SLOT_EXTRA)
-            slots[slot_id] = existing
-            merged["slots"].append(existing)
+            if existing.get("implicit") and not incoming.get("implicit"):
+                # A slot some class named but no source declared is a placeholder:
+                # a real declaration replaces it. Without this, merging LinkML
+                # modules root-first would let a bare reference hide the slot the
+                # imported module actually defines.
+                existing.clear()
+                existing.update(incoming)
+                continue
+            if incoming.get("implicit"):
+                # …and a placeholder never overwrites a declaration either.
+                continue
+            _carry_extra(existing, incoming, _SLOT_EXTRA)
         for item in model.get("enums") or []:
             if not isinstance(item, dict) or not item.get("id"):
                 continue
@@ -1333,6 +1419,22 @@ def _carry_extra(existing: dict[str, Any], item: dict[str, Any], keys: tuple[str
     for key in keys:
         if key in item and existing.get(key) in (None, "", []):
             existing[key] = item[key]
+
+
+def _slot_row(slot_id: str, item: dict[str, Any]) -> dict[str, Any]:
+    """One slot row in the merged model's shape (placeholder flag included)."""
+    entry: dict[str, Any] = {
+        "id": slot_id,
+        "label": str(item.get("label") or slot_id),
+        "description": str(item.get("description") or ""),
+        "range": str(item.get("range") or ""),
+        "required": item.get("required") if isinstance(item.get("required"), bool) else None,
+        "multivalued": item.get("multivalued") if isinstance(item.get("multivalued"), bool) else None,
+    }
+    if item.get("implicit"):
+        entry["implicit"] = True
+    _carry_extra(entry, item, _SLOT_EXTRA)
+    return entry
 
 
 def _merge_axioms(target: dict[str, Any], incoming: Any) -> None:

@@ -26,8 +26,10 @@ from oacp.ontology import (
     merge_models,
     parse_instances,
     parse_linkml,
+    parse_linkml_module,
     parse_owl,
 )
+from oacp.ontology import service as service_mod
 from oacp.ontology.parse import _instance_values
 from oacp.ontology.turtle import TurtleError, parse_turtle
 
@@ -35,6 +37,8 @@ CARD_URL = "https://agent.example.com/.well-known/agent-card.json"
 LINKML_URL = "https://agent.example.com/ontology/schema.yaml"
 OWL_URL = "https://agent.example.com/ontology/ontology.ttl"
 INSTANCES_URL = "https://agent.example.com/ontology/instances.jsonld"
+LINKML_BASE_URL = "https://agent.example.com/ontology/base.yaml"
+LINKML_SUB_URL = "https://agent.example.com/ontology/common/types.yaml"
 
 LINKML = """
 id: https://example.org/person
@@ -255,6 +259,66 @@ def test_linkml_reports_where_the_yaml_broke() -> None:
 def test_linkml_refuses_a_document_that_is_not_a_schema() -> None:
     with pytest.raises(OntologyParseError):
         parse_linkml("just: a mapping\n")
+
+
+def test_linkml_imports_are_recorded_and_not_followed() -> None:
+    text = LINKML + "\nimports:\n  - base\n  - linkml:types\n"
+    model, warnings = parse_linkml(text)
+    assert model["axioms"]["imports"] == [
+        {"iri": "base", "status": "unfollowed", "detail": ""},
+        {"iri": "linkml:types", "status": "unfollowed", "detail": ""},
+    ]
+    assert "linkml:imports not followed: base" in warnings
+    assert "linkml:imports not followed: linkml:types" in warnings
+
+
+def test_an_umbrella_schema_that_only_imports_is_still_a_schema() -> None:
+    model, warnings = parse_linkml("name: umbrella\nimports:\n  - base\n")
+    assert model["counts"]["classes"] == 0
+    assert [entry["iri"] for entry in model["axioms"]["imports"]] == ["base"]
+    assert not any("no classes" in warning for warning in warnings)
+
+
+def test_linkml_import_entries_that_are_not_strings_are_warned_about() -> None:
+    model, warnings = parse_linkml("classes:\n  A: {}\nimports:\n  - base\n  - 42\n")
+    assert [entry["iri"] for entry in model["axioms"]["imports"]] == ["base"]
+    assert any("non-string" in warning for warning in warnings)
+
+
+def test_a_single_string_import_is_read_as_one_import_and_says_so() -> None:
+    model, warnings = parse_linkml("classes:\n  A: {}\nimports: base\n")
+    assert [entry["iri"] for entry in model["axioms"]["imports"]] == ["base"]
+    assert any("expected a list" in warning for warning in warnings)
+
+
+def test_a_slot_a_class_only_names_is_a_marked_placeholder() -> None:
+    model, _ = parse_linkml("classes:\n  A:\n    slots: [ghost]\n")
+    slot = next(item for item in model["slots"] if item["id"] == "ghost")
+    assert slot["implicit"] is True
+
+
+def test_merge_lets_a_real_slot_replace_a_referenced_placeholder() -> None:
+    # root-first merging used to let a bare reference in the root hide the slot
+    # an imported module actually declares.
+    root, _ = parse_linkml("classes:\n  Person:\n    slots: [name]\n")
+    base, _ = parse_linkml(
+        "slots:\n  name:\n    range: string\n    required: true\nclasses:\n  Agent: {}\n"
+    )
+    merged, _ = merge_models([("linkml", root), ("base.yaml", base)])
+    slot = next(item for item in merged["slots"] if item["id"] == "name")
+    assert slot["range"] == "string"
+    assert slot["required"] is True
+    assert "implicit" not in slot
+
+
+def test_parse_linkml_module_names_imports_and_prefixes_without_following() -> None:
+    module = parse_linkml_module(
+        "name: p\nimports:\n  - base\n  - ex:common\n"
+        "prefixes:\n  ex: https://example.org/schemas/\nclasses:\n  Person: {}\n"
+    )
+    assert module.imports == ["base", "ex:common"]
+    assert module.prefixes == {"ex": "https://example.org/schemas/"}
+    assert [item["id"] for item in module.model["classes"]] == ["Person"]
 
 
 # --------------------------------------------------------------------------- OWL
@@ -529,6 +593,323 @@ def test_describe_fetches_parses_and_caches(client, fetcher) -> None:
     # refresh=1 goes back to the origin.
     client.get(f"/api/panel/agents/{agent_id}/ontology?refresh=1")
     assert len(bytes_fetcher.calls) == 4
+
+
+def test_linkml_imports_are_followed_and_merged(client, fetcher) -> None:
+    root = """
+id: https://example.org/person
+name: person
+imports:
+  - base
+classes:
+  Person:
+    is_a: Agent
+    slots:
+      - name
+"""
+    base = """
+id: https://example.org/base
+name: base
+classes:
+  Agent:
+    description: Anything that can act
+slots:
+  name:
+    range: string
+    required: true
+"""
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    bytes_fetcher = FakeBytesFetcher(
+        {LINKML_URL: root.encode("utf-8"), LINKML_BASE_URL: base.encode("utf-8")}
+    )
+    client.app.state.ontology._fetcher = bytes_fetcher
+
+    payload = client.get(f"/api/panel/agents/{agent_id}/ontology").json()
+    model = payload["model"]
+    classes = {item["id"]: item for item in model["classes"]}
+    assert set(classes) == {"Person", "Agent"}
+    assert classes["Person"]["parents"] == ["Agent"]
+    assert classes["Agent"]["description"] == "Anything that can act"
+    slots = {item["id"]: item for item in model["slots"]}
+    assert slots["name"]["range"] == "string"
+    assert slots["name"]["required"] is True
+    assert "implicit" not in slots["name"]
+    assert model["axioms"]["imports"] == [
+        {"iri": LINKML_BASE_URL, "status": "ok", "detail": ""}
+    ]
+    assert payload["sources"][0]["status"] == "ok"
+    assert bytes_fetcher.calls == [LINKML_URL, LINKML_BASE_URL]
+
+
+def test_linkml_builtin_modules_are_known_not_fetched(client, fetcher) -> None:
+    root = """
+name: person
+imports:
+  - linkml:types
+classes:
+  Person:
+    description: A human being
+"""
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    bytes_fetcher = FakeBytesFetcher({LINKML_URL: root.encode("utf-8")})
+    client.app.state.ontology._fetcher = bytes_fetcher
+
+    model = client.get(f"/api/panel/agents/{agent_id}/ontology").json()["model"]
+    assert model["axioms"]["imports"] == [
+        {"iri": "linkml:types", "status": "ok", "detail": "builtin"}
+    ]
+    assert bytes_fetcher.calls == [LINKML_URL]
+
+
+def test_a_missing_linkml_import_is_reported_not_dropped(client, fetcher) -> None:
+    root = "name: person\nimports:\n  - base\nclasses:\n  Person: {}\n"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    bytes_fetcher = FakeBytesFetcher({LINKML_URL: root.encode("utf-8")})
+    client.app.state.ontology._fetcher = bytes_fetcher
+
+    payload = client.get(f"/api/panel/agents/{agent_id}/ontology").json()
+    imports = payload["model"]["axioms"]["imports"]
+    assert imports[0]["iri"] == "base"
+    assert imports[0]["status"] == "error"
+    assert "fetch failed" in imports[0]["detail"]
+    # the root's own classes still show, and the source is not a failed one
+    assert [item["id"] for item in payload["model"]["classes"]] == ["Person"]
+    assert payload["sources"][0]["status"] == "ok"
+    assert any("linkml:imports base" in warning for warning in payload["warnings"])
+    # bare names are tried with extensions before the bare path
+    assert bytes_fetcher.calls[:2] == [LINKML_URL, LINKML_BASE_URL]
+
+
+def test_linkml_imports_can_be_switched_off_and_say_so(client, fetcher) -> None:
+    root = "name: person\nimports:\n  - base\nclasses:\n  Person: {}\n"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    bytes_fetcher = FakeBytesFetcher({LINKML_URL: root.encode("utf-8")})
+    client.app.state.ontology._fetcher = bytes_fetcher
+    client.app.state.ontology.settings.ontology_imports = False
+
+    payload = client.get(f"/api/panel/agents/{agent_id}/ontology").json()
+    imports = payload["model"]["axioms"]["imports"]
+    assert imports == [{"iri": "base", "status": "unfollowed", "detail": ""}]
+    assert any("linkml:imports not followed: base" in w for w in payload["warnings"])
+    assert bytes_fetcher.calls == [LINKML_URL]
+
+
+def test_linkml_import_cycles_are_followed_once(client, fetcher) -> None:
+    root = "name: person\nimports:\n  - base\nclasses:\n  Person: {}\n"
+    base = "name: base\nimports:\n  - schema\nclasses:\n  Agent: {}\n"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    bytes_fetcher = FakeBytesFetcher(
+        {LINKML_URL: root.encode("utf-8"), LINKML_BASE_URL: base.encode("utf-8")}
+    )
+    client.app.state.ontology._fetcher = bytes_fetcher
+
+    model = client.get(f"/api/panel/agents/{agent_id}/ontology").json()["model"]
+    assert {item["id"] for item in model["classes"]} == {"Person", "Agent"}
+    # `schema` resolves back to the root document: recorded ok, never refetched.
+    assert bytes_fetcher.calls == [LINKML_URL, LINKML_BASE_URL]
+    statuses = {entry["iri"]: entry["status"] for entry in model["axioms"]["imports"]}
+    assert statuses[LINKML_BASE_URL] == "ok"
+    assert statuses[LINKML_URL] == "ok"
+
+
+def test_linkml_imports_are_bounded_by_depth(client, fetcher) -> None:
+    root = "name: p\nimports:\n  - base\nclasses:\n  Person: {}\n"
+    base = "name: base\nimports:\n  - types\nclasses:\n  Agent: {}\n"
+    types = "name: types\nclasses:\n  Deep: {}\n"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    bytes_fetcher = FakeBytesFetcher(
+        {
+            LINKML_URL: root.encode("utf-8"),
+            LINKML_BASE_URL: base.encode("utf-8"),
+            LINKML_SUB_URL: types.encode("utf-8"),
+        }
+    )
+    client.app.state.ontology._fetcher = bytes_fetcher
+    # one hop only: the root's import is followed, its import's import is not
+    client.app.state.ontology.settings.ontology_import_depth = 1
+
+    model = client.get(f"/api/panel/agents/{agent_id}/ontology").json()["model"]
+    assert {item["id"] for item in model["classes"]} == {"Person", "Agent"}
+    assert LINKML_SUB_URL not in bytes_fetcher.calls
+    deep = next(entry for entry in model["axioms"]["imports"] if entry["iri"] == "types")
+    assert deep["status"] == "error"
+    assert "depth limit reached" in deep["detail"]
+
+
+def test_linkml_conflicts_with_an_imported_module_are_warned_about(client, fetcher) -> None:
+    root = "name: p\nimports:\n  - base\nclasses:\n  Person:\n    description: Mine\n"
+    base = "name: b\nclasses:\n  Person:\n    description: Theirs\n    slots: [age]\n"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    client.app.state.ontology._fetcher = FakeBytesFetcher(
+        {LINKML_URL: root.encode("utf-8"), LINKML_BASE_URL: base.encode("utf-8")}
+    )
+
+    payload = client.get(f"/api/panel/agents/{agent_id}/ontology").json()
+    person = next(item for item in payload["model"]["classes"] if item["id"] == "Person")
+    assert person["description"] == "Mine"  # the root's wording wins
+    assert person["slots"] == ["age"]  # what the imported module adds still arrives
+    assert any("Person is also declared by the root" in w for w in payload["warnings"])
+
+
+def test_a_placeholder_slot_in_an_imported_module_is_not_a_conflict(client, fetcher) -> None:
+    root = (
+        "name: p\nimports:\n  - base\n"
+        "slots:\n  name:\n    range: string\n"
+        "classes:\n  Person:\n    slots: [name]\n"
+    )
+    base = "name: b\nclasses:\n  Agent:\n    slots: [name]\n"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    client.app.state.ontology._fetcher = FakeBytesFetcher(
+        {LINKML_URL: root.encode("utf-8"), LINKML_BASE_URL: base.encode("utf-8")}
+    )
+
+    payload = client.get(f"/api/panel/agents/{agent_id}/ontology").json()
+    # the module only named the slot; the root's real declaration is not contested
+    assert not any("slot name is also declared" in w for w in payload["warnings"])
+    slot = next(item for item in payload["model"]["slots"] if item["id"] == "name")
+    assert slot["range"] == "string"
+    assert "implicit" not in slot
+
+
+def test_a_builtin_import_past_the_hop_limit_is_still_a_builtin(client, fetcher) -> None:
+    root = "name: p\nimports:\n  - base\nclasses:\n  Person: {}\n"
+    base = "name: base\nimports:\n  - linkml:types\nclasses:\n  Agent: {}\n"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    client.app.state.ontology._fetcher = FakeBytesFetcher(
+        {LINKML_URL: root.encode("utf-8"), LINKML_BASE_URL: base.encode("utf-8")}
+    )
+    client.app.state.ontology.settings.ontology_import_depth = 1
+
+    payload = client.get(f"/api/panel/agents/{agent_id}/ontology").json()
+    imports = {entry["iri"]: entry for entry in payload["model"]["axioms"]["imports"]}
+    # a built-in spends no hop: `linkml:types` is ok/builtin even past the limit
+    assert imports["linkml:types"] == {"iri": "linkml:types", "status": "ok", "detail": "builtin"}
+    assert not any("depth limit reached" in warning for warning in payload["warnings"])
+
+
+def test_a_diamond_at_the_hop_boundary_is_not_a_depth_error(client, fetcher) -> None:
+    # root -> a -> {b, c}; b -> c as well. c is read at depth 2, so (b, "c")
+    # reaching the frontier is a repeat, not a document the hop limit stopped.
+    root = "name: root\nimports:\n  - a\nclasses:\n  Person: {}\n"
+    a = "name: a\nimports:\n  - b\n  - c\nclasses:\n  A: {}\n"
+    b = "name: b\nimports:\n  - c\nclasses:\n  B: {}\n"
+    c = "name: c\nclasses:\n  C: {}\n"
+    base = "https://agent.example.com/ontology/"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    client.app.state.ontology._fetcher = FakeBytesFetcher(
+        {
+            LINKML_URL: root.encode("utf-8"),
+            base + "a.yaml": a.encode("utf-8"),
+            base + "b.yaml": b.encode("utf-8"),
+            base + "c.yaml": c.encode("utf-8"),
+        }
+    )
+
+    payload = client.get(f"/api/panel/agents/{agent_id}/ontology").json()
+    assert {item["id"] for item in payload["model"]["classes"]} == {"Person", "A", "B", "C"}
+    assert not any("depth limit reached" in warning for warning in payload["warnings"])
+    assert all(entry["status"] == "ok" for entry in payload["model"]["axioms"]["imports"])
+
+
+def test_linkml_import_limit_counts_documents_not_candidate_urls(monkeypatch, client, fetcher) -> None:
+    monkeypatch.setattr(service_mod, "IMPORT_LIMIT", 2)
+    root = "name: p\nimports:\n  - missing\n  - base\nclasses:\n  Person: {}\n"
+    base = "name: base\nclasses:\n  Agent: {}\n"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    client.app.state.ontology._fetcher = FakeBytesFetcher(
+        {LINKML_URL: root.encode("utf-8"), LINKML_BASE_URL: base.encode("utf-8")}
+    )
+
+    payload = client.get(f"/api/panel/agents/{agent_id}/ontology").json()
+    imports = payload["model"]["axioms"]["imports"]
+    # `missing` probed three candidate URLs and failed — one document, not three
+    assert imports[0]["iri"] == "missing"
+    assert imports[0]["status"] == "error"
+    assert imports[1]["iri"] == LINKML_BASE_URL
+    assert imports[1]["status"] == "ok"
+    assert {item["id"] for item in payload["model"]["classes"]} == {"Person", "Agent"}
+
+
+def test_linkml_import_prefixes_expand_through_the_documents_prefixes(client, fetcher) -> None:
+    root = (
+        "name: person\n"
+        "prefixes:\n"
+        "  ex: https://agent.example.com/ontology/common/\n"
+        "imports:\n"
+        "  - ex:types\n"
+        "classes:\n"
+        "  Person: {}\n"
+    )
+    types = "name: types\nclasses:\n  Actor: {}\n"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    bytes_fetcher = FakeBytesFetcher(
+        {
+            LINKML_URL: root.encode("utf-8"),
+            "https://agent.example.com/ontology/common/types.yaml": types.encode("utf-8"),
+        }
+    )
+    client.app.state.ontology._fetcher = bytes_fetcher
+
+    model = client.get(f"/api/panel/agents/{agent_id}/ontology").json()["model"]
+    assert {item["id"] for item in model["classes"]} == {"Person", "Actor"}
+    assert model["axioms"]["imports"] == [
+        {
+            "iri": "https://agent.example.com/ontology/common/types.yaml",
+            "status": "ok",
+            "detail": "",
+        }
+    ]
+
+
+def test_a_linkml_import_with_an_undeclared_prefix_is_reported(client, fetcher) -> None:
+    root = "name: p\nimports:\n  - obo:go\nclasses:\n  Person: {}\n"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    bytes_fetcher = FakeBytesFetcher({LINKML_URL: root.encode("utf-8")})
+    client.app.state.ontology._fetcher = bytes_fetcher
+
+    payload = client.get(f"/api/panel/agents/{agent_id}/ontology").json()
+    imports = payload["model"]["axioms"]["imports"]
+    assert imports[0]["iri"] == "obo:go"
+    assert imports[0]["status"] == "error"
+    assert "no prefix" in imports[0]["detail"]
+    assert bytes_fetcher.calls == [LINKML_URL]
+
+
+def test_linkml_imports_stop_at_the_byte_budget(client, fetcher) -> None:
+    root = "name: p\nimports:\n  - base\nclasses:\n  Person: {}\n"
+    base = "name: base\nclasses:\n  Agent:\n    description: " + "x" * 200 + "\n"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    bytes_fetcher = FakeBytesFetcher(
+        {LINKML_URL: root.encode("utf-8"), LINKML_BASE_URL: base.encode("utf-8")}
+    )
+    client.app.state.ontology._fetcher = bytes_fetcher
+    client.app.state.ontology.settings.ontology_import_bytes = 10
+
+    payload = client.get(f"/api/panel/agents/{agent_id}/ontology").json()
+    imports = payload["model"]["axioms"]["imports"]
+    assert imports[0]["status"] == "error"
+    assert "byte budget exceeded" in imports[0]["detail"]
+    assert {item["id"] for item in payload["model"]["classes"]} == {"Person"}
+
+
+def test_a_linkml_import_that_is_not_a_schema_is_reported(client, fetcher) -> None:
+    root = "name: p\nimports:\n  - base\nclasses:\n  Person: {}\n"
+    agent_id = _register(client, fetcher, ontology_card(linkml=LINKML_URL))
+    bytes_fetcher = FakeBytesFetcher(
+        {
+            LINKML_URL: root.encode("utf-8"),
+            LINKML_BASE_URL: b"just: a mapping\n",
+        }
+    )
+    client.app.state.ontology._fetcher = bytes_fetcher
+
+    payload = client.get(f"/api/panel/agents/{agent_id}/ontology").json()
+    imports = payload["model"]["axioms"]["imports"]
+    assert imports[0]["iri"] == LINKML_BASE_URL
+    assert imports[0]["status"] == "error"
+    assert "parse failed" in imports[0]["detail"]
+    assert {item["id"] for item in payload["model"]["classes"]} == {"Person"}
+    assert payload["sources"][0]["status"] == "ok"
 
 
 def test_an_unknown_format_is_an_error_row_and_never_parsed_as_json_ld(client, fetcher) -> None:

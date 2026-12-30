@@ -927,7 +927,7 @@ export function createCatalog({ api, ui, policy = "act" } = {}) {
       declaration: {
         name: "panel_get_agent_ontology",
         description:
-          "一个智能体声明的本体（ontology）模型：定义层（类 / 槽位 / 枚举）与实例层（个体及其字段），来自 LinkML YAML、OWL Turtle 或 JSON-LD 实例图。没有声明时如实说没有。q 可按名称、描述、字段名或字段值过滤。",
+          "一个智能体声明的本体（ontology）模型：定义层（类 / 槽位 / 枚举）与实例层（个体及其字段），来自 LinkML YAML、OWL Turtle 或 JSON-LD 实例图。LinkML 的 imports: 与 owl:imports 会被跟随并合并进同一个模型，每条 import 的结局（ok / error / unfollowed）列在公理层。没有声明时如实说没有。q 可按名称、描述、字段名或字段值过滤。",
         // 首读要按顺序抓两个源（每个最长 60s），再解析：60s 会把一次正常的首读判成超时。
         timeoutMs: 150000,
         parameters: object({

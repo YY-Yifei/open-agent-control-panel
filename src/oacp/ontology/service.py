@@ -24,6 +24,7 @@ import hashlib
 import threading
 import time
 from typing import Any
+from urllib.parse import urljoin
 
 from ..adp import card as cardmod
 from ..adp.fetcher import FetchError, GuardedFetcher
@@ -31,11 +32,13 @@ from ..config import Settings
 from ..db import Database
 from ..util import iso, json_dumps, json_loads, parse_instant, utcnow
 from .parse import (
+    LinkmlModule,
     OntologyParseError,
+    linkml_import_records,
     merge_models,
     normalize_owl,
     parse_instances,
-    parse_linkml,
+    parse_linkml_module,
 )
 from .rdf import (
     RdfError,
@@ -76,6 +79,180 @@ _FETCH_CODES = {
     "CARD_TIMEOUT": "timeout",
     "TLS_INVALID": "tls_invalid",
 }
+
+
+#: LinkML's own modules are known, not fetched: ``imports: [linkml:types]``.
+_LINKML_BUILTIN_PREFIX = "linkml:"
+
+
+class _ImportBudget:
+    """One import closure's bounds: documents, bytes and wall clock.
+
+    ``owl:imports`` and LinkML ``imports:`` both follow references an agent
+    chose, so both are held to the same three limits: at most ``IMPORT_LIMIT``
+    fetches, at most ``ontology_import_bytes`` bytes, and no later than
+    ``IMPORT_DEADLINE_SECONDS`` after the closure started.
+    """
+
+    def __init__(self, settings: Settings) -> None:
+        self.bytes = int(settings.ontology_import_bytes)
+        self.deadline = time.monotonic() + IMPORT_DEADLINE_SECONDS
+        self.spent = 0
+        self.attempts = 0
+
+    @property
+    def remaining(self) -> int:
+        """Bytes still allowed to download."""
+        return self.bytes - self.spent
+
+    def admit(self) -> str:
+        """Charge one document against the closure — or say why it may not.
+
+        One call is one import, whatever number of candidate URLs it still has
+        to try: the limit is stated in documents, so it has to count documents.
+        """
+        if self.attempts >= IMPORT_LIMIT:
+            return f"import limit reached ({IMPORT_LIMIT} documents)"
+        if self.remaining <= 0:
+            return f"byte budget exceeded ({self.bytes} bytes)"
+        if time.monotonic() >= self.deadline:
+            return f"import deadline reached ({IMPORT_DEADLINE_SECONDS:g}s)"
+        self.attempts += 1
+        return ""
+
+    def before_fetch(self) -> str:
+        """Why the next candidate URL may not be fetched — ``""`` when it may."""
+        if self.remaining <= 0:
+            return f"byte budget exceeded ({self.bytes} bytes)"
+        if time.monotonic() >= self.deadline:
+            return f"import deadline reached ({IMPORT_DEADLINE_SECONDS:g}s)"
+        return ""
+
+
+def _linkml_module_label(url: str) -> str:
+    """How an imported module is named in warnings: its file name."""
+    tail = url.rstrip("/").rsplit("/", 1)[-1]
+    return tail or url
+
+
+def _linkml_url_candidates(url: str) -> list[str]:
+    """The URLs one resolved LinkML import address is tried under.
+
+    ``x.yaml``, ``x.yml`` and then ``x`` itself — a module name in LinkML is a
+    file stem. A name that already carries an extension is tried as written, and
+    so is an address with a fragment: appending ``.yaml`` to ``…#types`` names
+    nothing.
+    """
+    if "#" in url or "." in url.rsplit("/", 1)[-1]:
+        return [url]
+    return [url + ".yaml", url + ".yml", url]
+
+
+def _resolve_linkml_import(
+    ref: str, from_url: str, prefixes: dict[str, str]
+) -> tuple[list[str], str, str]:
+    """Where one LinkML ``imports:`` entry points: candidate URLs, or a fate.
+
+    Returns ``(urls, status, detail)``. With ``urls`` non-empty the caller fetches
+    them in order; with ``urls`` empty there is nothing to fetch and the two
+    strings are the ``axioms.imports`` record (``ok`` for LinkML's own modules,
+    ``error`` for a reference this reader cannot resolve).
+
+    LinkML resolves imports on a search path this panel does not have. What it
+    does have is the address the importing document came from, so a bare module
+    name is read as a sibling path — tried as ``.yaml``, ``.yml`` and finally as
+    written — and a ``prefix:rest`` reference expands through the document's own
+    ``prefixes:``.
+    """
+    if ref.startswith(_LINKML_BUILTIN_PREFIX):
+        return [], "ok", "builtin"
+    if ref.startswith(("http://", "https://")):
+        return [ref], "", ""
+    prefix, sep, rest = ref.partition(":")
+    if sep:
+        base = prefixes.get(prefix)
+        if not base:
+            return [], "error", f"cannot resolve import reference: {ref} (no prefix {prefix!r})"
+        if base.endswith(("/", "#")):
+            expanded = base + rest
+        else:
+            expanded = base.rstrip("/") + "/" + rest
+        if not expanded.startswith(("http://", "https://")):
+            return [], "error", f"prefix {prefix!r} does not expand to an http(s) URL: {expanded}"
+        return _linkml_url_candidates(expanded), "", ""
+    resolved = urljoin(from_url, ref)
+    if not resolved.startswith(("http://", "https://")):
+        return [], "error", f"not an http(s) URL: {ref}"
+    return _linkml_url_candidates(resolved), "", ""
+
+
+def _decided_record(
+    urls: list[str], decided: dict[str, dict[str, str]]
+) -> dict[str, str] | None:
+    """The record a candidate list already earned, or None when none was decided.
+
+    An ``ok`` candidate wins over a failed one: the import is already loaded
+    even if an earlier candidate URL had been tried and failed.
+    """
+    for url in urls:
+        record = decided.get(url)
+        if record and record.get("status") == "ok":
+            return dict(record)
+    for url in urls:
+        record = decided.get(url)
+        if record:
+            return dict(record)
+    return None
+
+
+def _linkml_model(
+    module: LinkmlModule,
+    module_url: str,
+    followed: dict[tuple[str, str], dict[str, str]],
+) -> tuple[dict[str, Any], list[str]]:
+    """One LinkML module with its ``imports:`` recorded, and what it warned about."""
+    resolved = {
+        ref: followed[(module_url, ref)]
+        for ref in module.imports
+        if (module_url, ref) in followed
+    }
+    records, import_warnings = linkml_import_records(module.imports, resolved)
+    model = {**module.model, "axioms": {**module.model["axioms"], "imports": records}}
+    return model, list(module.warnings) + import_warnings
+
+
+def _linkml_conflicts(root: dict[str, Any], modules: list[tuple[str, LinkmlModule]]) -> list[str]:
+    """Names the root and an imported module both declare.
+
+    The merge keeps the root's label and description; the imported module's
+    wording is what would be dropped, so it is said out loud instead.
+    """
+    warnings: list[str] = []
+    for url, module in modules:
+        for kind, noun, tail in (
+            ("classes", "class", "the root's wording wins, parents and slots are combined"),
+            ("slots", "slot", "the root's wording wins"),
+            ("enums", "enum", "the root's values win"),
+        ):
+            # A placeholder slot the root only referenced is not a declaration:
+            # the imported slot replaces it without a word needing said.
+            mine = {
+                str(item.get("id"))
+                for item in root.get(kind) or []
+                if isinstance(item, dict) and item.get("id") and not item.get("implicit")
+            }
+            for item in module.model.get(kind) or []:
+                if (
+                    isinstance(item, dict)
+                    and item.get("id")
+                    and not item.get("implicit")
+                    and str(item.get("id")) in mine
+                ):
+                    warnings.append(
+                        f"{_linkml_module_label(url)}: {noun} {item.get('id')} is also declared "
+                        f"by the root — {tail}"
+                    )
+    return warnings
 
 
 class OntologyService:
@@ -665,6 +842,43 @@ class OntologyService:
         model, warnings = normalize_owl(graph_triples(graph), followed=followed)
         return model, warnings, graph.serialize(format="nt")
 
+    def _fetch_candidate(self, urls: list[str], budget: _ImportBudget) -> tuple[str, bytes, str]:
+        """Fetch the first candidate URL that answers, inside the closure's budget.
+
+        Returns ``(url, body, "")`` on success, or ``("", b"", reason)``. The
+        remaining byte budget is handed to each fetch, so a document that would
+        exceed it fails at the fetch instead of after the body is in memory.
+        """
+        blocked = budget.admit()
+        if blocked:
+            return "", b"", blocked
+        reason = ""
+        tried: list[str] = []
+        for url in urls:
+            blocked = budget.before_fetch()
+            if blocked:
+                return "", b"", blocked
+            tried.append(url)
+            try:
+                document = self._fetch_import(url, budget.remaining)
+            except FetchError as exc:
+                if exc.code == "CARD_TOO_LARGE":
+                    # Stopped at the remaining budget before the body was read:
+                    # the budget is gone for every later import too.
+                    budget.spent = budget.bytes
+                    return "", b"", f"byte budget exceeded ({budget.bytes} bytes)"
+                reason = f"fetch failed: {exc.code}: {exc.message}"
+                continue
+            body = document.body or b""
+            if budget.spent + len(body) > budget.bytes:
+                budget.spent = budget.bytes
+                return "", b"", f"byte budget exceeded ({budget.bytes} bytes)"
+            budget.spent += len(body)
+            return url, body, ""
+        if reason and len(tried) > 1:
+            reason = f"{reason} (tried {', '.join(tried)})"
+        return "", b"", reason
+
     def _follow_imports(self, graph: Any, base_url: str, followed: dict[str, str]) -> None:
         """Resolve ``owl:imports`` breadth-first: hop limit, byte budget, no cycles.
 
@@ -675,60 +889,34 @@ class OntologyService:
         addresses only, DNS pinned).
         """
         max_depth = int(self.settings.ontology_import_depth)
-        budget = int(self.settings.ontology_import_bytes)
-        deadline = time.monotonic() + IMPORT_DEADLINE_SECONDS
-        visited: set[str] = {base_url}
-        spent = 0
-        attempts = 0
+        budget = _ImportBudget(self.settings)
+        #: What this closure has already decided about a document — the base
+        #  document is "ok" by definition, so an import pointing back at it is
+        #  a cycle rather than a second fetch.
+        decided: dict[str, str] = {base_url: "ok"}
         frontier = imports_of_graph(graph)
         depth = 1
         while frontier and depth <= max_depth:
             next_frontier: list[str] = []
             for iri in frontier:
-                if iri in visited:
-                    followed.setdefault(iri, "ok")
+                if iri in decided:
+                    followed.setdefault(iri, decided[iri])
                     continue
                 if not iri.startswith(("http://", "https://")):
                     followed[iri] = f"not an http(s) IRI: {iri}"
                     continue
-                if attempts >= IMPORT_LIMIT:
-                    followed[iri] = f"import limit reached ({IMPORT_LIMIT} documents)"
+                url, body, reason = self._fetch_candidate([iri], budget)
+                if not url:
+                    decided[iri] = reason
+                    followed[iri] = reason
                     continue
-                # The budget is checked *before* the fetch and handed to it: once
-                # it is spent nothing more is downloaded, and a document that
-                # would exceed what is left fails at the fetch instead of after
-                # the body is already in memory.
-                remaining_bytes = budget - spent
-                if remaining_bytes <= 0:
-                    followed[iri] = f"byte budget exceeded ({budget} bytes)"
-                    continue
-                if time.monotonic() >= deadline:
-                    followed[iri] = f"import deadline reached ({IMPORT_DEADLINE_SECONDS:g}s)"
-                    continue
-                attempts += 1
-                visited.add(iri)
-                try:
-                    document = self._fetch_import(iri, remaining_bytes)
-                except FetchError as exc:
-                    if exc.code == "CARD_TOO_LARGE":
-                        # Stopped at the remaining budget before the body was
-                        # read: the budget is gone for every later import too.
-                        spent = budget
-                        followed[iri] = f"byte budget exceeded ({budget} bytes)"
-                        continue
-                    followed[iri] = f"fetch failed: {exc.code}: {exc.message}"
-                    continue
-                body = document.body or b""
-                if spent + len(body) > budget:
-                    spent = budget
-                    followed[iri] = f"byte budget exceeded ({budget} bytes)"
-                    continue
-                spent += len(body)
                 try:
                     imported = load_graph(body.decode("utf-8", errors="replace"))
                 except Exception as exc:  # noqa: BLE001 - an import that will not parse says so
-                    followed[iri] = f"parse failed: {exc}"
+                    decided[url] = f"parse failed: {exc}"
+                    followed[iri] = decided[url]
                     continue
+                decided[url] = "ok"
                 for triple in imported:
                     graph.add(triple)
                 followed[iri] = "ok"
@@ -737,12 +925,114 @@ class OntologyService:
             # document, or an earlier import) is a cycle: record it as ok so
             # normalize_owl does not report it as "not followed".
             for iri in next_frontier:
-                if iri in visited:
-                    followed.setdefault(iri, "ok")
-            frontier = [iri for iri in next_frontier if iri not in visited]
+                if iri in decided:
+                    followed.setdefault(iri, decided[iri])
+            frontier = [iri for iri in next_frontier if iri not in decided]
             depth += 1
         for iri in frontier:
             followed.setdefault(iri, f"depth limit reached ({max_depth} hops)")
+
+    def _read_linkml(self, base_url: str, text: str) -> tuple[dict[str, Any], list[str]]:
+        """Read a LinkML schema: parse it, follow its ``imports:``, merge the modules.
+
+        Returns ``(model, warnings)``. The root document is merged first, so it
+        wins on labels and descriptions while imported modules add their classes,
+        slots and enums; a name both declare is warned about. Every import gets
+        one record in ``axioms.imports`` — the resolved URL when it resolved, the
+        reference as written when it did not.
+
+        The bounds are the ones ``owl:imports`` gets (hops, documents, bytes,
+        wall clock): a LinkML import is a reference an agent chose, too.
+        """
+        root = parse_linkml_module(text)
+        #: (module URL, reference) → record. A bare ``imports: [base]`` means a
+        #  different file in each directory, so the document it was written in
+        #  is part of what identifies an import.
+        followed: dict[tuple[str, str], dict[str, str]] = {}
+        modules: list[tuple[str, LinkmlModule]] = []
+        #: document URL → the record it already earned (ok, or why it failed).
+        decided: dict[str, dict[str, str]] = {
+            base_url: {"iri": base_url, "status": "ok", "detail": ""}
+        }
+        max_depth = int(self.settings.ontology_import_depth)
+        budget = _ImportBudget(self.settings)
+        frontier: list[tuple[str, str, dict[str, str]]] = []
+        if self.settings.ontology_imports:
+            frontier = [(base_url, ref, root.prefixes) for ref in root.imports]
+        depth = 1
+        while frontier and depth <= max_depth:
+            next_frontier: list[tuple[str, str, dict[str, str]]] = []
+            for from_url, ref, prefixes in frontier:
+                key = (from_url, ref)
+                if key in followed:
+                    continue
+                urls, status, detail = _resolve_linkml_import(ref, from_url, prefixes)
+                if not urls:
+                    followed[key] = {"iri": ref, "status": status, "detail": detail}
+                    continue
+                known = _decided_record(urls, decided)
+                if known:
+                    # Already loaded (or already tried) by this closure: a cycle,
+                    # or the same module imported twice — no second fetch.
+                    followed[key] = known
+                    continue
+                url, body, reason = self._fetch_candidate(urls, budget)
+                if not url:
+                    record = {"iri": ref, "status": "error", "detail": reason}
+                    followed[key] = record
+                    for candidate in urls:
+                        decided.setdefault(candidate, record)
+                    continue
+                try:
+                    module = parse_linkml_module(body.decode("utf-8", errors="replace"))
+                except OntologyParseError as exc:
+                    record = {"iri": url, "status": "error", "detail": f"parse failed: {exc}"}
+                    followed[key] = record
+                    decided[url] = record
+                    continue
+                record = {"iri": url, "status": "ok", "detail": ""}
+                followed[key] = record
+                decided[url] = record
+                modules.append((url, module))
+                next_frontier.extend((url, ref2, module.prefixes) for ref2 in module.imports)
+            frontier = next_frontier
+            depth += 1
+        for from_url, ref, prefixes in frontier:
+            urls, status, detail = _resolve_linkml_import(ref, from_url, prefixes)
+            if not urls:
+                # Nothing to fetch: a built-in is still ok/builtin, an
+                # unresolvable reference still says why. Neither spent a hop.
+                followed.setdefault(
+                    (from_url, ref), {"iri": ref, "status": status, "detail": detail}
+                )
+                continue
+            known = _decided_record(urls, decided)
+            if known:
+                # A diamond or a cycle that lands on the hop boundary: the
+                # document was already read, so the hop limit is not the reason.
+                followed.setdefault((from_url, ref), known)
+                continue
+            # It points at a document that was not read because of the hop
+            # limit — the only case the hop limit is the reason.
+            followed.setdefault(
+                (from_url, ref),
+                {"iri": ref, "status": "error", "detail": f"depth limit reached ({max_depth} hops)"},
+            )
+
+        # The root speaks as the source itself ("linkml: …"); an imported module
+        # is named by its file so a warning says which document it came from.
+        root_model, root_warnings = _linkml_model(root, base_url, followed)
+        models: list[tuple[str, dict[str, Any]]] = [("linkml", root_model)]
+        warnings: list[str] = list(root_warnings)
+        for url, module in modules:
+            module_model, module_warnings = _linkml_model(module, url, followed)
+            label = _linkml_module_label(url)
+            models.append((label, module_model))
+            warnings.extend(f"{label}: {warning}" for warning in module_warnings)
+        merged, merge_warnings = merge_models(models)
+        warnings.extend(merge_warnings)
+        warnings.extend(_linkml_conflicts(root.model, modules))
+        return merged, warnings
 
     # ---------------------------------------------------------------- internals
 
@@ -774,7 +1064,7 @@ class OntologyService:
         graph_text: str | None = None
         try:
             if fmt == "linkml":
-                model, warnings = parse_linkml(text)
+                model, warnings = self._read_linkml(url, text)
             elif fmt == "owl":
                 model, warnings, graph_text = self._read_owl(url, text)
             elif fmt == "instances":

@@ -86,7 +86,8 @@ export const INSTRUCTIONS = `你是「智能体面板」的内置助手。你可
     panel_get_agent 的输出里有 ontology: 一行：ontology: none 表示没有声明，
     ontology: linkml+owl 之类表示它声明了哪些源（linkml / owl / instances）。
     本体分四层看：定义层（类、槽位、枚举）、实例层（个体及其字段）、公理层
-    （restriction 基数约束、equivalence、disjoint、属性与个体公理、owl:imports 是否跟随）、
+    （restriction 基数约束、equivalence、disjoint、属性与个体公理、imports 是否跟随 ——
+    owl:imports 与 LinkML imports: 都算，被合并进来的模块算在同一个模型里）、
     推理（一致性、不可满足类、推断出的类型与类层次）。
     要看内容用 panel_get_agent_ontology；只看公理层用 panel_ontology_axioms（kind 选一类）；
     要推理结论用 panel_ontology_reason（engine=auto 默认：宿主能跑 OWL 2 DL 就用 DL，否则 RL；
