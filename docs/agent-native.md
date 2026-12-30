@@ -232,6 +232,13 @@ stateless 下每轮必须自带 `history`。存浏览器，后端零改动，**v
 > 成本守卫（triples 上限、超时、按 `(graph sha, engine, version)` 缓存）在服务端。
 > `panel_get_agent_ontology` 的输出同时多了一段 `reasoning`（引擎可用性 / 解析结果 / RL 基线 / 未算的引擎），
 > 以及模型里的 `axioms` 公理层。默认引擎是「宿主能跑 DL 就用 DL，否则 RL」，结果里写明是哪种、为什么。
+> 2026-12-30 面板长出了**自述本体** `src/oacp/ontology/oacp.ttl`（11 类 / 3 属性 / 50 个体 / 290 三元组）：
+> 档位、四个策略各自暴露哪些档位、37 个声明各属哪一档、两个引擎、三种本体源格式，全用
+> 面板读别人的那套 OWL 词汇写下来。`oacp/ontology/selfcheck.py` 走面板**自己的管线**读它
+> （`normalize_owl`）、推它（DL 默认 / RL 可切），再与 `catalog.js` / `ONTOLOGY_FORMATS` /
+> `RL_ENGINE` / `DL_ENGINE` 逐项对账 —— 漂移**如实报**（列出缺了谁、多了谁、档位不对），
+> 不静默改任何一边。命令：`oacp selfcheck [--engine auto|rl|dl] [--json]`，退出码即判决
+> （0 全过 / 1 有漂移 / 2 跑不了）。**声明数不变（37）** —— 自检是开发者的命令行，不是助手能力。
 
 ### 4.1 前端原生（13 个：12 read + 1 act）—— 只有浏览器能做
 

@@ -77,7 +77,7 @@ include-package-data = true
 where = ["src"]
 
 [tool.setuptools.package-data]
-oacp = ["web/*.html", "web/*.css", "web/*.js", "web/*.svg", "web/agent/*.js", "pages/*.html"]
+oacp = ["web/*.html", "web/*.css", "web/*.js", "web/*.svg", "web/agent/*.js", "pages/*.html", "ontology/*.ttl"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

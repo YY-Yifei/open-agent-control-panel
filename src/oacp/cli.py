@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ipaddress
+import json
 import logging
 import os
 import sys
@@ -105,6 +106,18 @@ def build_parser() -> argparse.ArgumentParser:
     serve.add_argument("--probe-interval", type=int, dest="probe_interval", help="probe interval in seconds")
     serve.add_argument("--a2a-timeout", type=float, dest="a2a_timeout", help="A2A request timeout in seconds")
     serve.add_argument("--log-level", default="info", choices=LOG_LEVELS, help="log level (default: info)")
+
+    check = subparsers.add_parser(
+        "selfcheck",
+        help="read OACP's own ontology (oacp.ttl) and reconcile it with the code",
+    )
+    check.add_argument(
+        "--engine",
+        choices=["auto", "rl", "dl"],
+        default="auto",
+        help="reasoning engine (default: auto — DL when the host can run it, else RL)",
+    )
+    check.add_argument("--json", action="store_true", default=False, help="print the report as JSON")
     return parser
 
 
@@ -112,6 +125,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     """Entry point for the ``oacp`` and ``open-agent-control-panel`` scripts."""
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+
+    if args.command == "selfcheck":
+        return _selfcheck(args)
 
     if args.command != "serve":
         parser.print_help()
@@ -185,6 +201,51 @@ def main(argv: Sequence[str] | None = None) -> int:
         access_log=False,
     )
     return 0
+
+
+def _selfcheck(args: argparse.Namespace) -> int:
+    """Print the verdict of reading oacp.ttl through the panel's own pipeline.
+
+    Exit code is the verdict: 0 when every check passed, 1 when something drifted,
+    2 when the check could not run at all (``--engine dl`` on a host without DL).
+    """
+    from .ontology.selfcheck import self_check
+
+    try:
+        report = self_check(engine=args.engine)
+    except Exception as exc:  # noqa: BLE001 - a CLI boundary reports, it does not trace back
+        print(f"selfcheck failed: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+
+    if args.json:
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+    else:
+        info = report["ontology"]
+        reason = report["reasoning"]
+        checks = report["checks"]
+        passed = sum(1 for check in checks if check["ok"])
+        print("OACP selfcheck — oacp.ttl read through the panel's own pipeline")
+        print()
+        print(
+            f"  ontology : {info['triples']} triples, {info['classes']} classes,"
+            f" {info['slots']} slots, {info['individuals']} individuals"
+        )
+        print(
+            f"  reasoning: {reason['resolved']} ({reason['engine']} {reason['engineVersion']})"
+            f" · consistent={reason['consistent']}"
+            f" · {reason['inferred'].get('inferredTypes', 0)} inferred types"
+            f" ({reason['durationMs']} ms)"
+        )
+        if reason.get("fallbackReason"):
+            print(f"             fallback: {reason['fallbackReason']}")
+        print(f"  checks   : {passed}/{len(checks)} ok")
+        print()
+        for check in checks:
+            mark = "ok  " if check["ok"] else "FAIL"
+            print(f"  [{mark}] {check['id']:<14} {check['detail']}")
+        for note in report.get("notes") or []:
+            print(f"  [note] {note}")
+    return 0 if report["ok"] else 1
 
 
 def _push_override(args: argparse.Namespace) -> bool | None:

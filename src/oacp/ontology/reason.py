@@ -108,6 +108,18 @@ def _name(iri: str) -> str:
     return iri
 
 
+def _entity_iri(node: Any) -> str:
+    """The named IRI of an owlready2 entity; anonymous class expressions have none.
+
+    ``individual.INDIRECT_is_a`` hands back *anonymous* class expressions too
+    (``Declaration ⊓ hasTier.{read}``, a Restriction, …). Reading ``.iri`` off
+    those raised AttributeError, which the DL path turned into a ``skipped``
+    answer — the whole classification was lost because of a node that never
+    had a name to report. Same for ``ancestors()`` and ``classes()``.
+    """
+    return _named_iri(getattr(node, "iri", None))
+
+
 def _named_iri(node: Any) -> str:
     """Full IRI of a named non-builtin node (or IRI string), else ``""``.
 
@@ -792,17 +804,18 @@ def reason_dl(
             unsat_note = ""
             if not inconsistent:
                 for cls in onto.classes():
-                    child = _named_iri(cls.iri)
+                    child = _entity_iri(cls)
                     if not child:
                         continue
-                    ancestors = {_named_iri(a.iri) for a in cls.ancestors()} - {child}
+                    ancestors = {_entity_iri(a) for a in cls.ancestors()} - {child}
                     for parent in sorted(a for a in ancestors if a):
                         if (child, parent) not in asserted_parents:
                             hierarchy.append([_name(child), _name(parent)])
                 try:
                     for cls in onto.inconsistent_classes():
-                        if _named_iri(cls.iri):
-                            unsatisfiable.append(_name(cls.iri))
+                        cls_iri = _entity_iri(cls)
+                        if cls_iri:
+                            unsatisfiable.append(_name(cls_iri))
                 except Exception as exc:  # noqa: BLE001
                     # An empty list here reads exactly like "HermiT found no
                     # unsatisfiable class"; carry the failure instead.
@@ -811,10 +824,10 @@ def reason_dl(
             types: list[list[str]] = []
             if not inconsistent:
                 for individual in onto.individuals():
-                    subject = _named_iri(individual.iri)
+                    subject = _entity_iri(individual)
                     if not subject:
                         continue
-                    inferred = {_named_iri(c.iri) for c in individual.INDIRECT_is_a} - {subject}
+                    inferred = {_entity_iri(c) for c in individual.INDIRECT_is_a} - {subject}
                     for cls in sorted(c for c in inferred if c):
                         if (subject, cls) not in asserted_types:
                             types.append([_name(subject), _name(cls)])

@@ -6,6 +6,32 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The panel describes itself in OWL, and checks that description against its
+  own code.** `src/oacp/ontology/oacp.ttl` states what OACP is in the vocabulary it
+  reads from an agent: four tiers (pairwise `owl:differentFrom`), four
+  `--agent-policy` policies and the tiers each exposes, the 37 assistant
+  declarations with their tier, the two reasoners (`owlrl` / `hermit`) and the three
+  ontology source formats. Every declaration is a `Declaration` with exactly one
+  `hasTier` (a functional property plus a `cardinality 1` restriction); four
+  equivalent classes `Declaration ⊓ hasTier.{tier}` let a DL reasoner classify each
+  declaration into its tier class. `oacp.ontology.selfcheck.self_check()` reads that
+  file through the panel's own pipeline (`normalize_owl` → `reason_dl` / `reason_rl`)
+  and reconciles every claim with the constant the code runs on (`catalog.js`,
+  `adp.card.ONTOLOGY_FORMATS`, `reason.RL_ENGINE` / `DL_ENGINE`,
+  `POLICY_TIERS`). Drift is reported, never repaired: the report is a list of
+  `{id, ok, detail}` checks and the exit code is the verdict. New CLI:
+  `oacp selfcheck [--engine auto|rl|dl] [--json]`. `oacp.ttl` ships in the package
+  (`ontology/*.ttl`). No assistant declaration is added (still 37).
+- **A self-check found a real DL bug on its first run.**
+  `owlready2`'s `INDIRECT_is_a` — and on some ontologies `ancestors()`,
+  `classes()` and `inconsistent_classes()` — also returns anonymous class
+  expressions (`Declaration ⊓ hasTier.{read}`, a Restriction) which have no
+  `.iri`. Reading it raised `AttributeError`, which the DL path turned into a
+  `skipped` answer: the whole classification was lost over a node that never had a
+  name to report. Anonymous expressions are now skipped (`_entity_iri`).
+
 ## [0.25.0] — 2026-12-30
 
 ### Added
