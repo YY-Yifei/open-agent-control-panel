@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.26.0] — 2026-12-30
+
 ### Added
 
 - **The panel describes itself in OWL, and checks that description against its
