@@ -379,5 +379,16 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 return JSONResponse({"detail": "Not Found"}, status_code=404, headers=_no_store)
             return FileResponse(PAGES_DIR / "community.html", headers=_no_store)
 
+        @app.get("/ontology", include_in_schema=False)
+        def ontology_page() -> FileResponse:
+            """The ontology map: a document of its own, opened in a new tab.
+
+            The text viewer stays where it is (the modal in ``app.js``); this page
+            draws the same model as a graph. It holds no data of its own: the agent
+            id rides in the query string and the model comes from the panel API,
+            which keeps its own token gate.
+            """
+            return FileResponse(PAGES_DIR / "ontology.html")
+
     log.info("panel ready: %s (api base %s)", settings.display_name, settings.api_base)
     return app

@@ -239,6 +239,28 @@ stateless 下每轮必须自带 `history`。存浏览器，后端零改动，**v
 > `RL_ENGINE` / `DL_ENGINE` 逐项对账 —— 漂移**如实报**（列出缺了谁、多了谁、档位不对），
 > 不静默改任何一边。命令：`oacp selfcheck [--engine auto|rl|dl] [--json]`，退出码即判决
 > （0 全过 / 1 有漂移 / 2 跑不了）。**声明数不变（37）** —— 自检是开发者的命令行，不是助手能力。
+> 2026-12-30 查看器两处**人读化**（不加声明，声明数不变 37）：
+> ① 公理区不再是一行 `restriction Declaration.hasTier cardinality 1` 的机器读法 —— 按类别分块、
+> 每行一句中文骨架（`声明（Declaration） 的 所属档位（hasTier） 恰好有 1 个（cardinality 1）`），
+> 两两都成立的 disjoint 合成一条（不是按连通性合并 —— 链 A—B—C 不是完全图，仍逐对写），
+> 顶部一段「怎么读这些行」的图例。`web/ontology.js` 新增 `describeAxiom` / `describeAxiomEntry` /
+> `axiomGroups`；助手工具的紧凑读法仍是 `formatAxiom`（D1：不变）。
+> ② 搜索的尺子扩到「公理引用到的类 / 槽位 / 个体的 label 与 description」：
+> `web/ontology.js` 的 `axiomSearchText` 与后端 `_axiom_search_text` **逐字一致**
+> （`test_the_axiom_search_text_is_one_rule_on_both_sides` 用 node 对照钉住）——
+> 页面搜「所属档位」与 `panel_ontology_axioms(q=…)` 给出同一个答案。
+> ③ 推理横幅多了「运行推理」按钮 + 引擎选择（跑不了的引擎选项置灰并写明 probe 的原因），
+> 打的是与 `panel_ontology_reason` **同一个端点、同一份缓存**（页面点完，模型读到的就是同一份结论）；
+> 推断出来的父类 / 类型标在类卡与个体卡上并写明「推断」，横幅里另有可展开的推断明细。
+> 能力与档位未变：这仍是同一个 `panel_ontology_reason`（read 档），只是页面有了入口。
+> 2026-12-30 **本体图页** `/ontology?agent=<id>`：文本型查看器保持不变，footer 左边多一条
+> 「图表视图」链接（`target=_blank`、`rel=noopener`，新标签页打开）。新页面把同一份模型画成图：
+> 类 / 枚举是卡片（label、id、基元槽位、实例数），连线是继承（子→父，实线箭头）、槽位（域→范围，
+> 带槽位名）、等价定义（点线）、互不相交（虚线，默认关，可勾选）；按连通分量分层排布再货架式打包，
+> 点卡片右侧出详情（父类 / 槽位 / 实例 / 公理，公理沿用 `describeAxiom` 的人读读法），
+> 搜索框高亮匹配节点、`og-*` 线型即图例。判据（谁连谁、谁在上谁在下、几何落点）在
+> `web/ontologygraph.js`（node 单测），DOM 在 `web/ontologypage.js`，文档在 `pages/ontology.html`。
+> **声明数不变（37）**：这一页只给人看，没有新增助手工具。
 
 ### 4.1 前端原生（13 个：12 read + 1 act）—— 只有浏览器能做
 
@@ -283,7 +305,7 @@ police 的一直是「**会不会动数据**」，不是「会不会动像素」
 | `panel_list_agents(q, status, limit)` | `GET /agents` | read |
 | `panel_get_agent(id)` | `GET /agents/{id}` | read |
 | `panel_get_agent_ontology(id, q?)` | `GET /agents/{id}/ontology`（定义层 + 实例层 + 公理层计数 + 推理基线） | read |
-| `panel_ontology_axioms(id, kind?, q?, limit?)` | `GET /agents/{id}/ontology/axioms`（公理层：restriction / equivalence / disjoint / classExpression / property / individual / import） | read |
+| `panel_ontology_axioms(id, kind?, q?, limit?)` | `GET /agents/{id}/ontology/axioms`（公理层：restriction / equivalence / disjoint / classExpression / property / individual / import；`q` 还匹配引用到的 id 的 label / description —— 与查看器搜索框同一把尺子） | read |
 | `panel_ontology_reason(id, engine?, detail?)` | `GET /agents/{id}/ontology/reason`（一致性 / 不可满足类 / 冲突 / 推断；`engine=auto｜rl｜dl`） | read |
 | `panel_ontology_query(id, kind, name)` | `GET /agents/{id}/ontology`（聚焦一个类 / 槽位 / 个体：定义 + 相关公理 + 推断） | read |
 | `panel_list_sessions(agent_id, limit)` | `GET /sessions` | read |

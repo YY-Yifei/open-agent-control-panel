@@ -46,6 +46,8 @@ const SHIPPED = [
   "jcs.js",
   "md.js",
   "ontology.js",
+  "ontologygraph.js",
+  "ontologypage.js",
   "progress.js",
   "html.js",
   "agent/panel.js",

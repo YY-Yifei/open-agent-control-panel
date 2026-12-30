@@ -510,7 +510,9 @@ class OntologyService:
 
         ``kind`` narrows to one category (restriction / equivalence / disjoint /
         classExpression / property / individual / import); ``query`` is a
-        case-insensitive substring over the axiom's own JSON. The answer always
+        case-insensitive substring over the axiom's own JSON plus the
+        labels/descriptions of the ids it references (the same yardstick as the
+        viewer's search box, see ``_axiom_search_text``). The answer always
         carries ``counts`` (per category) and ``total`` — a truncated list says
         how much it left out instead of looking complete.
         """
@@ -526,11 +528,12 @@ class OntologyService:
             counts[category] = counts.get(category, 0) + 1
         kind = (kind or "").strip()
         needle = (query or "").strip().lower()
+        lookups = self._axiom_lookups(model if isinstance(model, dict) else {})
         selected = [
             item
             for item in items
             if (not kind or item.get("category") == kind)
-            and (not needle or needle in json_dumps(item).lower())
+            and (not needle or needle in self._axiom_search_text(item, lookups))
         ]
         limit = max(1, int(limit))
         return {
@@ -788,6 +791,54 @@ class OntologyService:
         if disagreement:
             view["disagreement"] = disagreement
         return view
+
+    @staticmethod
+    def _axiom_lookups(model: dict[str, Any]) -> dict[str, list[str]]:
+        """id → 匹配用的词（id / label / description），类、槽位、个体三张表合一。
+
+        与 `web/ontology.js` 的 `axiomSearchText` 是同一把尺子：`/ontology/axioms?q=`
+        与查看器的搜索框对同一个 q 必须给出同一个答案 —— 改一边要改另一边。
+        """
+        lookups: dict[str, list[str]] = {}
+        for key in ("classes", "slots", "individuals"):
+            entries = model.get(key)
+            if not isinstance(entries, list):
+                continue
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    continue
+                name = entry.get("id")
+                if not isinstance(name, str) or not name:
+                    continue
+                terms = lookups.setdefault(name, [])
+                terms.append(name)
+                for field in ("label", "description"):
+                    value = entry.get(field)
+                    if isinstance(value, str) and value:
+                        terms.append(value)
+        return lookups
+
+    @staticmethod
+    def _axiom_search_text(item: dict[str, Any], lookups: dict[str, list[str]]) -> str:
+        """一条公理的搜索文本：它自己的 JSON + 它引用到的 id 的 label / description。
+
+        少了后半截，搜一个标签（界面上的名字）就找不到这条公理 —— 而公理区写的
+        是 id。与查看器同一把尺子：页面搜得到的，工具也搜得到。
+        """
+        parts = [json_dumps(item)]
+
+        def walk(value: Any) -> None:
+            if isinstance(value, str):
+                parts.extend(lookups.get(value, ()))
+            elif isinstance(value, dict):
+                for nested in value.values():
+                    walk(nested)
+            elif isinstance(value, list):
+                for nested in value:
+                    walk(nested)
+
+        walk(item)
+        return " ".join(parts).lower()
 
     @staticmethod
     def _flatten_axioms(axiom: dict[str, Any]) -> list[dict[str, Any]]:

@@ -32,7 +32,7 @@ import { READING_DEFAULT, READING_NAMES, createLayout } from "./layout.js";
 import { esc } from "./html.js";
 // 本体模型的过滤判据只有一份（ontology.js）：查看器的搜索框与助手的
 // `panel_get_agent_ontology` 对同一个 q 必须给出同一个答案。
-import { formatAxiom, ontologyFilter } from "./ontology.js";
+import { axiomGroups, describeAxiomEntry, ontologyFilter, ontologyGraphUrl } from "./ontology.js";
 // 待定气泡：进度（A2A 的 status.message）只替换那一行，不进对话流。
 import { fillPending, pendingNode, progressKey } from "./progress.js";
 // 一条回答的用时怎么念：会话与助手抽屉共用这一份（单位词仍在 DICT 里）。
@@ -219,6 +219,8 @@ const DICT = {
     "ontology.rawLoading": "正在读取原文…",
     "ontology.refresh": "刷新",
     "ontology.refreshing": "正在刷新…",
+    "ontology.graph": "图表视图",
+    "ontology.graphHint": "在新标签页里打开本体图",
     "ontology.refreshFailed": "刷新失败：{detail}（下面仍是上一次读到的内容）",
     "ontology.close": "关闭",
     "ontology.empty": "这个智能体没有声明本体数据源",
@@ -253,12 +255,72 @@ const DICT = {
     "ontology.reasoning.ok": "可用",
     "ontology.reasoning.unavailable": "不可用",
     "ontology.reasoning.fallback": "DL 不可用：{reason}",
-    "ontology.reasoning.pending": "尚未计算：{engines}（调 /ontology/reason 触发）",
+    "ontology.reasoning.pending": "尚未计算：{engines} —— 点上面的「运行推理」",
     "ontology.reasoning.unsat": "不可满足类：{list}",
     "ontology.reasoning.conflicts": "冲突 {n} 条：{list}",
     "ontology.reasoning.skipped": "未运行：{reason}",
     "ontology.reasoning.inferred": "推断：类型 {types} · 层次 {hierarchy} · sameAs {sameAs}（推断不是声明）",
     "ontology.reasoning.disagreement": "两引擎结论不一致：{field}（RL={rl} / DL={dl}，以 {preferred} 为准）",
+
+    // 公理区的人读骨架：每行一句人话，括号里留 OWL 原词。词只活在这里（ontology.js 不抄第二份）。
+    "ontology.axiom.legend": "怎么读这些行",
+    "ontology.axiom.legendText":
+      "每行先是一句人话，括号里留 OWL 原词。cardinality n = 恰好 n 个（不是至少）；someValuesFrom = 至少一个；equivalence 是等价定义，不是断言相等；推断不是声明。互不相交的两两都成立时合成一条。",
+    "ontology.axiom.category.restriction": "约束",
+    "ontology.axiom.category.equivalence": "等价定义",
+    "ontology.axiom.category.disjoint": "互不相交",
+    "ontology.axiom.category.classExpression": "类表达式",
+    "ontology.axiom.category.property": "属性公理",
+    "ontology.axiom.category.individual": "个体公理",
+    "ontology.axiom.category.import": "导入",
+    "ontology.axiom.category.other": "其它",
+    "ontology.axiom.raw": "（{raw}）",
+    "ontology.axiom.owner": "{owner} 的 {clause}",
+    "ontology.axiom.listSep": "、",
+    "ontology.axiom.and": "{a} 且 {b}",
+    "ontology.axiom.or": "{a} 或 {b}",
+    "ontology.axiom.not": "非 {a}",
+    "ontology.axiom.oneOf": "只能取以下个体之一：{list}",
+    "ontology.axiom.minCardinality": "至少有 {n} 个{filler}",
+    "ontology.axiom.maxCardinality": "至多有 {n} 个{filler}",
+    "ontology.axiom.cardinality": "恰好有 {n} 个{filler}",
+    "ontology.axiom.someValuesFrom": "至少要指向一个 {filler}",
+    "ontology.axiom.allValuesFrom": "只能取 {filler}",
+    "ontology.axiom.hasValue": "取值为 {value}",
+    "ontology.axiom.equivalent": "{left} 等价于 {right}",
+    "ontology.axiom.disjointPair": "{a} 与 {b} 互不相交",
+    "ontology.axiom.disjointGroup": "互不相交：{list}（两两之间）",
+    "ontology.axiom.subPropertyOf": "{sub} 是 {sup} 的子属性",
+    "ontology.axiom.inverseOf": "{a} 与 {b} 互为逆属性",
+    "ontology.axiom.chains": "{property} 由属性链推出：{chain}",
+    "ontology.axiom.characteristic": "{property} 是{kind}",
+    "ontology.axiom.char.functional": "函数属性（每个主体至多一个值）",
+    "ontology.axiom.char.inverseFunctional": "反函数属性（每个值至多一个主体）",
+    "ontology.axiom.char.transitive": "传递属性",
+    "ontology.axiom.char.symmetric": "对称属性",
+    "ontology.axiom.char.asymmetric": "非对称属性",
+    "ontology.axiom.char.reflexive": "自反属性",
+    "ontology.axiom.char.irreflexive": "非自反属性",
+    "ontology.axiom.sameAs": "{a} 与 {b} 是同一个个体",
+    "ontology.axiom.differentFrom": "{a} 与 {b} 是不同个体",
+    "ontology.axiom.import": "导入 {iri}：{status}",
+    "ontology.axiom.import.ok": "已跟随",
+    "ontology.axiom.import.error": "取不到",
+    "ontology.axiom.import.unfollowed": "未跟随",
+    "ontology.axiom.expr.unionOf": "{owner} 是以下各项的并集：{list}",
+    "ontology.axiom.expr.intersectionOf": "{owner} 是以下各项的交集：{list}",
+    "ontology.axiom.expr.complementOf": "{owner} 是 {list} 的补集",
+    "ontology.axiom.expr.oneOf": "{owner} 只能取以下个体之一：{list}",
+    "ontology.axiom.expr.disjointUnionOf": "{owner} 是以下各项的互斥并集：{list}",
+    "ontology.reasoning.run": "运行推理",
+    "ontology.reasoning.running": "推理中…",
+    "ontology.reasoning.engineLabel": "推理引擎",
+    "ontology.reasoning.engine.auto": "自动",
+    "ontology.reasoning.failed": "推理失败：{detail}",
+    "ontology.reasoning.dlUnavailable": "DL 跑不了：{detail} —— 换 RL 再试",
+    "ontology.reasoning.inferredDetail": "推断明细",
+    "ontology.inferred.parents": "推断父类",
+    "ontology.inferred.types": "推断类型",
 
     "time.just": "刚刚",
     "time.minutes": "{n} 分钟前",
@@ -501,6 +563,8 @@ const DICT = {
     "ontology.raw": "View source",
     "ontology.rawLoading": "Loading the document…",
     "ontology.refresh": "Refresh",
+    "ontology.graph": "Graph view",
+    "ontology.graphHint": "Open the ontology map in a new tab",
     "ontology.refreshing": "Refreshing…",
     "ontology.refreshFailed": "Refresh failed: {detail} (showing what was loaded before)",
     "ontology.close": "Close",
@@ -536,12 +600,71 @@ const DICT = {
     "ontology.reasoning.ok": "available",
     "ontology.reasoning.unavailable": "unavailable",
     "ontology.reasoning.fallback": "DL unavailable: {reason}",
-    "ontology.reasoning.pending": "not computed yet: {engines} (call /ontology/reason to run it)",
+    "ontology.reasoning.pending": "not computed yet: {engines} — use \"Run reasoning\" above",
     "ontology.reasoning.unsat": "Unsatisfiable: {list}",
     "ontology.reasoning.conflicts": "{n} conflict(s): {list}",
     "ontology.reasoning.skipped": "not run: {reason}",
     "ontology.reasoning.inferred": "inferred: types {types} · hierarchy {hierarchy} · sameAs {sameAs} (inferred is not asserted)",
     "ontology.reasoning.disagreement": "The two engines disagree on {field} (RL={rl} / DL={dl}; {preferred} is shown)",
+
+    "ontology.axiom.legend": "How to read these lines",
+    "ontology.axiom.legendText":
+      "Each line is a plain sentence with the OWL keyword kept in parentheses. cardinality n = exactly n (not at least); someValuesFrom = at least one; equivalence defines a class, it does not assert equality; inferred is not asserted. Pairwise disjointness is merged into one line.",
+    "ontology.axiom.category.restriction": "Restrictions",
+    "ontology.axiom.category.equivalence": "Equivalences",
+    "ontology.axiom.category.disjoint": "Disjointness",
+    "ontology.axiom.category.classExpression": "Class expressions",
+    "ontology.axiom.category.property": "Property axioms",
+    "ontology.axiom.category.individual": "Individual axioms",
+    "ontology.axiom.category.import": "Imports",
+    "ontology.axiom.category.other": "Other",
+    "ontology.axiom.raw": " ({raw})",
+    "ontology.axiom.owner": "{owner}: {clause}",
+    "ontology.axiom.listSep": ", ",
+    "ontology.axiom.and": "{a} and {b}",
+    "ontology.axiom.or": "{a} or {b}",
+    "ontology.axiom.not": "not {a}",
+    "ontology.axiom.oneOf": "one of {list}",
+    "ontology.axiom.minCardinality": "at least {n}{filler}",
+    "ontology.axiom.maxCardinality": "at most {n}{filler}",
+    "ontology.axiom.cardinality": "exactly {n}{filler}",
+    "ontology.axiom.someValuesFrom": "at least one {filler}",
+    "ontology.axiom.allValuesFrom": "only {filler}",
+    "ontology.axiom.hasValue": "has value {value}",
+    "ontology.axiom.equivalent": "{left} is equivalent to {right}",
+    "ontology.axiom.disjointPair": "{a} and {b} are disjoint",
+    "ontology.axiom.disjointGroup": "mutually disjoint: {list} (pairwise)",
+    "ontology.axiom.subPropertyOf": "{sub} is a sub-property of {sup}",
+    "ontology.axiom.inverseOf": "{a} and {b} are inverse properties",
+    "ontology.axiom.chains": "{property} follows from the chain {chain}",
+    "ontology.axiom.characteristic": "{property} is {kind}",
+    "ontology.axiom.char.functional": "functional (at most one value per subject)",
+    "ontology.axiom.char.inverseFunctional": "inverse functional (at most one subject per value)",
+    "ontology.axiom.char.transitive": "transitive",
+    "ontology.axiom.char.symmetric": "symmetric",
+    "ontology.axiom.char.asymmetric": "asymmetric",
+    "ontology.axiom.char.reflexive": "reflexive",
+    "ontology.axiom.char.irreflexive": "irreflexive",
+    "ontology.axiom.sameAs": "{a} and {b} are the same individual",
+    "ontology.axiom.differentFrom": "{a} and {b} are different individuals",
+    "ontology.axiom.import": "imports {iri}: {status}",
+    "ontology.axiom.import.ok": "followed",
+    "ontology.axiom.import.error": "failed",
+    "ontology.axiom.import.unfollowed": "not followed",
+    "ontology.axiom.expr.unionOf": "{owner} is the union of {list}",
+    "ontology.axiom.expr.intersectionOf": "{owner} is the intersection of {list}",
+    "ontology.axiom.expr.complementOf": "{owner} is the complement of {list}",
+    "ontology.axiom.expr.oneOf": "{owner} is one of {list}",
+    "ontology.axiom.expr.disjointUnionOf": "{owner} is the disjoint union of {list}",
+    "ontology.reasoning.run": "Run reasoning",
+    "ontology.reasoning.running": "Reasoning…",
+    "ontology.reasoning.engineLabel": "Reasoning engine",
+    "ontology.reasoning.engine.auto": "auto",
+    "ontology.reasoning.failed": "Reasoning failed: {detail}",
+    "ontology.reasoning.dlUnavailable": "DL cannot run: {detail} — try RL instead",
+    "ontology.reasoning.inferredDetail": "Inferred detail",
+    "ontology.inferred.parents": "inferred parent",
+    "ontology.inferred.types": "inferred type",
 
     "time.just": "just now",
     "time.minutes": "{n} min ago",
@@ -2478,6 +2601,65 @@ async function handleAction(action, element) {
     case "ontology-refresh":
       if (!ontologyView) return undefined;
       return loadOntology(ontologyView.id, true);
+    case "ontology-reason": {
+      // 页面上的推理按钮：与助手的 panel_ontology_reason 打同一个端点、同一份缓存。
+      if (!ontologyView || !ontologyView.data || !ontologyView.data.model) return undefined;
+      if (ontologyView.reasoning) return undefined;
+      const id = ontologyView.id;
+      const view = ontologyView;
+      const select = $("#ontology-reason-engine");
+      const engine = select && select.value ? select.value : ontologyView.reasonEngine || "auto";
+      // 记下这次选的引擎：横幅重画之后下拉仍停在它上面（DL 503 后「改用 RL」才点得到 RL）。
+      ontologyView.reasonEngine = engine;
+      // 新一次运行开始就清掉上一轮的失败：否则「推理中…」旁边还挂着上一次的错误。
+      ontologyView.reasonError = "";
+      ontologyView.reasoning = true;
+      // 重画横幅：清掉上一轮留在 DOM 里的失败行（只改 state 不重画，「推理中…」旁边还挂着
+      // 上一次的错误），并让下拉与按钮按 running 状态一起禁用。
+      paintOntologyReasoning();
+      const seq = ++ontologyReasonSeq;
+      // 这一次运行对着的是哪一份数据：刷新（ontology-refresh）会把 data 换掉，
+      // 而 view 还是同一个对象、seq 也没变 —— 不认住它，旧图上的推理会被写进新模型。
+      const data = ontologyView.data;
+      try {
+        const block = await api(
+          `${API}/agents/${encodeURIComponent(id)}/ontology/reason?engine=${encodeURIComponent(engine)}`,
+        );
+        // 认的是「这一次弹窗」那一份 view：关掉再开同一个智能体会建新对象，
+        // 在途的响应不该写进新弹窗（id 相同、seq 没变，光看 id 挡不住）。
+        if (ontologyView !== view || seq !== ontologyReasonSeq) return undefined;
+        if (ontologyView.data !== data) {
+          // 数据已经刷新成另一份：这份结果是旧图上的，不写进新模型（只把按钮放回可用）。
+          ontologyView.reasoning = false;
+          paintOntologyReasoning();
+          return undefined;
+        }
+        ontologyView.reasonError = "";
+        if (ontologyView.data && ontologyView.data.model) ontologyView.data.model.reasoning = block;
+        ontologyView.reasoning = false;
+        paintOntologyReasoning();
+      } catch (error) {
+        // 认的是「这一次弹窗」那一份 view：关掉再开同一个智能体会建新对象，
+        // 在途的响应不该写进新弹窗（id 相同、seq 没变，光看 id 挡不住）。
+        if (ontologyView !== view || seq !== ontologyReasonSeq) return undefined;
+        ontologyView.reasoning = false;
+        if (ontologyView.data !== data) {
+          // 数据已刷新成另一份：旧请求的失败不属于新模型（与成功路径同一条判据）。
+          paintOntologyReasoning();
+          return undefined;
+        }
+        // 引擎跑不了（503）与别的失败不是一句话：前者有出路（换 RL），后者没有。
+        // 与助手工具（catalog.js 的 panel_ontology_reason）同一条判据：「换 RL」只对 dl 说 ——
+        // rl 自己不可用时（resolve_engine 同样抛 ontology_reasoner_unavailable）再说这句就自相矛盾了。
+        const dlDown =
+          error.code === "ontology_reasoner_unavailable" && engine === "dl";
+        ontologyView.reasonError = dlDown
+          ? t("ontology.reasoning.dlUnavailable", { detail: error.message })
+          : t("ontology.reasoning.failed", { detail: error.message });
+        paintOntologyReasoning();
+      }
+      return undefined;
+    }
     case "ontology-raw": {
       if (!ontologyView) return undefined;
       const format = element && element.dataset ? element.dataset.format : "";
@@ -2684,6 +2866,8 @@ let ontologySearchTimer = 0;
 //: 界面 —— 否则一个慢的旧请求会把新请求的结果盖掉（刷新按钮尤其容易连点）。
 let ontologySeq = 0;
 let ontologyRawSeq = 0;
+//: 推理请求的世代号（与上面两个同理：只许最新那一号写界面）。
+let ontologyReasonSeq = 0;
 
 function ontologyModel(data) {
   const model = (data && data.model) || {};
@@ -2708,7 +2892,17 @@ function ontologyModel(data) {
   };
 }
 
-function ontologyClassHtml(item, slotById) {
+/** 一个 id 的引用画法：`<code>id</code>` 加 label（与 id 不同时），推断与声明同一把尺子。 */
+function ontologyRefHtml(id, byId) {
+  const entry = byId && typeof byId.get === "function" ? byId.get(id) : null;
+  const label =
+    entry && entry.label && entry.label !== id
+      ? ` <span class="ontology-label">${esc(entry.label)}</span>`
+      : "";
+  return `<code>${esc(id)}</code>${label}`;
+}
+
+function ontologyClassHtml(item, slotById, classById, inferredParents) {
   const rows = (item.slots || [])
     .map((id) => slotById.get(id))
     .filter(Boolean)
@@ -2726,8 +2920,14 @@ function ontologyClassHtml(item, slotById) {
     });
   const parents = (item.parents || []).length
     ? `<div class="ontology-parents"><span class="muted">${esc(t("ontology.parents"))}</span> ${item.parents
-        .map((parent) => `<code>${esc(parent)}</code>`)
+        .map((parent) => ontologyRefHtml(parent, classById))
         .join(" ")}</div>`
+    : "";
+  // 推断出来的父类不是本体里的声明：单列一行、写明「推断」，不与上面的声明混在一起。
+  const inferred = (inferredParents || []).length
+    ? `<div class="ontology-parents ontology-inferred"><span class="muted">${esc(
+        t("ontology.inferred.parents"),
+      )}</span> ${inferredParents.map((parent) => ontologyRefHtml(parent, classById)).join(" ")}</div>`
     : "";
   const table = rows.length
     ? `<table class="ontology-slots">
@@ -2744,6 +2944,7 @@ function ontologyClassHtml(item, slotById) {
       <summary><code>${esc(item.id)}</code> <span class="ontology-label">${esc(item.label)}</span></summary>
       ${item.description ? `<p class="ontology-desc">${esc(item.description)}</p>` : ""}
       ${parents}
+      ${inferred}
       ${table}
     </details>
   </li>`;
@@ -2784,18 +2985,15 @@ function ontologyValueHtml(value) {
 const ONTOLOGY_FIELD_LIMIT = 20;
 const ONTOLOGY_FIELD_VALUE_LIMIT = 5;
 
-function ontologyIndividualHtml(item, slotById, classById) {
+function ontologyIndividualHtml(item, slotById, classById, inferredClasses) {
   // 类名也带上类标签（与槽位标签同一把尺子）：搜索按标签命中时，行里要看得见它。
-  const classes = (item.classes || [])
-    .map((name) => {
-      const cls = classById && classById.get(name);
-      const label =
-        cls && cls.label && cls.label !== name
-          ? ` <span class="ontology-label">${esc(cls.label)}</span>`
-          : "";
-      return `<code>${esc(name)}</code>${label}`;
-    })
-    .join(" ");
+  const classes = (item.classes || []).map((name) => ontologyRefHtml(name, classById)).join(" ");
+  // 推断出来的类型单列一行（与类卡上的「推断父类」同一条规矩）：推断不是声明。
+  const inferred = (inferredClasses || []).length
+    ? `<div class="ontology-inferred"><span class="muted">${esc(
+        t("ontology.inferred.types"),
+      )}</span> ${inferredClasses.map((name) => ontologyRefHtml(name, classById)).join(" ")}</div>`
+    : "";
   const allFields = item.fields || [];
   const shownFields = allFields.slice(0, ONTOLOGY_FIELD_LIMIT);
   const rows = shownFields.map((field) => {
@@ -2838,6 +3036,7 @@ function ontologyIndividualHtml(item, slotById, classById) {
       <summary><code>${esc(item.id)}</code>${classes ? ` <span class="ontology-label">${classes}</span>` : ""}${
         item.label ? ` <span class="ontology-label">${esc(item.label)}</span>` : ""
       }</summary>
+      ${inferred}
       ${table}
     </details>
   </li>`;
@@ -2876,18 +3075,107 @@ function ontologySlotHtml(slot) {
 //: 字段值还可能是一整段文字 —— 每次击键都整段重建会卡。超出部分如实说出条数。
 const ONTOLOGY_INDIVIDUAL_LIMIT = 50;
 
-/** 一条公理画成一行（读法与助手的 panel_ontology_axioms 共用 ontology.js 的 formatAxiom）。 */
-function ontologyAxiomHtml(item) {
-  return `<li class="ontology-axiom"><code>${esc(formatAxiom(item))}</code></li>`;
+/**
+ * 公理区：按类别分块，一行一句人话（读法在 ontology.js 的 describeAxiom / describeAxiomEntry）。
+ *
+ * 助手工具的紧凑读法仍是 `formatAxiom`（它给模型看）；这里给人看 —— 所以有分组、
+ * 中文骨架、label 与 id 一起写，还有一段「怎么读这些行」的图例。
+ */
+function ontologyAxiomsHtml(groups, lookups) {
+  if (!groups || !groups.length) return "";
+  const legend = `<details class="ontology-axiom-legend">
+    <summary>${esc(t("ontology.axiom.legend"))}</summary>
+    <p class="small muted">${esc(t("ontology.axiom.legendText"))}</p>
+  </details>`;
+  const sections = groups.map((group) => {
+    const key = group.category
+      ? `ontology.axiom.category.${group.category}`
+      : "ontology.axiom.category.other";
+    const lines = group.entries
+      .map((entry) => `<li class="ontology-axiom">${esc(describeAxiomEntry(entry, lookups, t))}</li>`)
+      .join("");
+    return `<section class="ontology-axiom-group">
+      <h4>${esc(t(key))} (${group.entries.length})</h4>
+      <ul class="ontology-list">${lines}</ul>
+    </section>`;
+  });
+  return legend + sections.join("");
 }
 
 /**
- * 推理横幅：引擎徽标 + 一致性 + 上限/降级/分歧。
+ * 推理块里「实际有结果的那一份」（可能被 skipped —— 横幅要照实说原因）。
+ *
+ * describe() 只算 RL：在能跑 DL 的宿主上 `resolved` 是 dl，而 byEngine 里只有 rl 的
+ * 那一份（与 catalog.js 的 pickEngineKey 同一条规矩）。`resolved` 那一份在就用它，
+ * 缺席才读实际有的那份 —— 别把「有推断」读成「没有推断」。横幅与卡片都走这一条规则。
+ */
+function ontologyEngineResult(reasoning) {
+  const byEngine = (reasoning && reasoning.byEngine) || {};
+  const resolved = String((reasoning && reasoning.resolved) || "");
+  // resolved 那一份在（哪怕被 skipped）就用它：被跳过的原因要照实画出来，
+  // 不能拿另一个引擎的结果顶上（「没跑」与「跑了没问题」长得一样最不该犯）。
+  if (resolved && byEngine[resolved]) return byEngine[resolved];
+  const first = Object.keys(byEngine)[0];
+  return first ? byEngine[first] : null;
+}
+
+/** 推理块里当前生效引擎的那一份结果（没跑 / 被跳过 / 不可用时是 null）。 */
+function ontologyReasoningResult(reasoning) {
+  if (!reasoning || typeof reasoning !== "object") return null;
+  const result = ontologyEngineResult(reasoning);
+  if (!result || result.skipped) return null;
+  return result;
+}
+
+//: 推断结果按推理块缓存：搜索每击键都会重画列表，而推断只随推理结果变
+//:（与 ontology.js 的 axiomIndexCache 同一条规矩）。
+const inferredCache = new WeakMap();
+
+/**
+ * 把推理块里的推断按「挂在谁身上」分好组：类 → 推断父类，个体 → 推断类型。
+ *
+ * 只认「实际有结果的那一份」（见 ontologyEngineResult）：把另一个引擎的结论也挂上卡片，
+ * 就成了「两套推断混在一张表里」而页面上看不出哪条来自谁。
+ */
+function ontologyInferred(reasoning) {
+  const cacheKey = reasoning && typeof reasoning === "object" ? reasoning : null;
+  if (cacheKey && inferredCache.has(cacheKey)) return inferredCache.get(cacheKey);
+  const parentsByClass = new Map();
+  const typesByIndividual = new Map();
+  const out = { parentsByClass, typesByIndividual };
+  const result = ontologyReasoningResult(reasoning);
+  if (!result) {
+    if (cacheKey) inferredCache.set(cacheKey, out);
+    return out;
+  }
+  const block = result.inferred || {};
+  for (const pair of block.hierarchy || []) {
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const child = String(pair[0]);
+    const parent = String(pair[1]);
+    if (!parentsByClass.has(child)) parentsByClass.set(child, []);
+    const list = parentsByClass.get(child);
+    if (!list.includes(parent)) list.push(parent);
+  }
+  for (const pair of block.types || []) {
+    if (!Array.isArray(pair) || pair.length < 2) continue;
+    const individual = String(pair[0]);
+    const cls = String(pair[1]);
+    if (!typesByIndividual.has(individual)) typesByIndividual.set(individual, []);
+    const list = typesByIndividual.get(individual);
+    if (!list.includes(cls)) list.push(cls);
+  }
+  if (cacheKey) inferredCache.set(cacheKey, out);
+  return out;
+}
+
+/**
+ * 推理横幅：引擎徽标 + 一致性 + 上限/降级/分歧 + 运行按钮。
  *
  * 没有推理块时返回空串（LinkML 源不推理）。有块但结果被 skipped 时照实写原因 ——
  * 「没跑」和「跑了没问题」长得一样，是这一块最不该犯的错。
  */
-function ontologyReasoningHtml(model) {
+function ontologyReasoningHtml(model, error = "", chosenEngine = "", running = false) {
   const block = (model && model.reasoning) || null;
   if (!block) return "";
   const available = block.available || {};
@@ -2918,7 +3206,7 @@ function ontologyReasoningHtml(model) {
       )}</p>`,
     );
   }
-  const result = (block.byEngine || {})[resolved] || null;
+  const result = ontologyEngineResult(block);
   let state = "unknown";
   if (result) {
     if (result.skipped) {
@@ -2944,6 +3232,31 @@ function ontologyReasoningHtml(model) {
           }),
         )}</span></p>`,
       );
+      const inferred = result.inferred || {};
+      const detail = [];
+      for (const pair of inferred.hierarchy || []) {
+        if (Array.isArray(pair) && pair.length >= 2) detail.push(`${pair[0]} ⊑ ${pair[1]}`);
+      }
+      for (const pair of inferred.types || []) {
+        if (Array.isArray(pair) && pair.length >= 2) detail.push(`${pair[0]} : ${pair[1]}`);
+      }
+      for (const pair of inferred.sameAs || []) {
+        if (Array.isArray(pair) && pair.length >= 2) detail.push(`${pair[0]} = ${pair[1]}`);
+      }
+      if (detail.length) {
+        const shownDetail = detail.slice(0, 60);
+        lines.push(
+          `<details class="ontology-reasoning-detail"><summary>${esc(
+            t("ontology.reasoning.inferredDetail"),
+          )} (${detail.length})</summary>${shownDetail
+            .map((line) => `<div class="ontology-reasoning-line"><code>${esc(line)}</code></div>`)
+            .join("")}${
+            detail.length > shownDetail.length
+              ? `<p class="small muted">… +${detail.length - shownDetail.length}</p>`
+              : ""
+          }</details>`,
+        );
+      }
       if ((result.unsatisfiable || []).length) {
         lines.push(
           `<p class="ontology-reasoning-line">${esc(
@@ -2978,11 +3291,36 @@ function ontologyReasoningHtml(model) {
       )}</p>`,
     );
   }
+  // 页面上直接能跑推理 —— 与助手的 `panel_ontology_reason` 打同一个端点、同一份缓存：
+  // 这里点一下，模型接着读到的就是同一份结论（反之亦然）。
+  const engineSelect = ["auto", ...Object.keys(available)]
+    .map((name) => {
+      const entry = available[name];
+      const off = entry && entry.ok === false;
+      const why = off ? entry.reason || "" : "";
+      const label = name === "auto" ? t("ontology.reasoning.engine.auto") : name.toUpperCase();
+      const selected = name === chosenEngine ? " selected" : "";
+      return `<option value="${esc(name)}"${selected}${off ? " disabled" : ""}${why ? ` title="${esc(why)}"` : ""}>${esc(label)}</option>`;
+    })
+    .join("");
+  // 推理在跑时按钮与下拉都是禁用的（刷新 / 搜索重画横幅之后也要一样）：
+  // 只靠点击时那一下判断，人会看到一个能点却没反应的按钮。
+  const runningAttr = running ? " disabled" : "";
+  const runLabel = t(running ? "ontology.reasoning.running" : "ontology.reasoning.run");
+  const controls = `<span class="ontology-reasoning-actions">
+      <select id="ontology-reason-engine" class="ontology-engine-select" aria-label="${esc(
+        t("ontology.reasoning.engineLabel"),
+      )}"${runningAttr}>${engineSelect}</select>
+      <button class="btn sm" type="button" data-act="ontology-reason"${runningAttr}>${esc(runLabel)}</button>
+    </span>`;
+  // 失败照实写进这块（不是只弹一个会消失的 toast）：引擎跑不了的原因得留在眼前。
+  if (error) lines.push(`<p class="ontology-reasoning-line">${esc(error)}</p>`);
   return `<div class="ontology-reasoning ontology-reasoning-${state}" id="ontology-reasoning">
     <div class="ontology-reasoning-head">
       <strong>${esc(t("ontology.reasoning"))}</strong>
       <span class="ontology-reasoning-engine">${esc(head)}</span>
       ${engineBadge("rl")}${engineBadge("dl")}
+      ${controls}
     </div>
     ${lines.join("")}
   </div>`;
@@ -2992,14 +3330,25 @@ function ontologyListsHtml(model, query) {
   const filtered = ontologyFilter(model, query);
   const slotById = new Map(model.slots.map((slot) => [slot.id, slot]));
   const classById = new Map(model.classes.map((cls) => [cls.id, cls]));
-  const classes = filtered.classes.map((item) => ontologyClassHtml(item, slotById)).join("");
+  const individualById = new Map(model.individuals.map((item) => [item.id, item]));
+  const lookups = { classById, slotById, individualById };
+  // 推断结果（引擎跑过才有）：标在类卡与个体卡上，写明是「推断」而不是声明。
+  const inferred = ontologyInferred(model.reasoning);
+  const classes = filtered.classes
+    .map((item) => ontologyClassHtml(item, slotById, classById, inferred.parentsByClass.get(item.id) || []))
+    .join("");
   // 槽位也要单独列：模型里可以有没有被任何类引用的槽位，只在类下面看是看不到的。
   const slots = filtered.slots.map(ontologySlotHtml).join("");
   const enums = filtered.enums.map(ontologyEnumHtml).join("");
-  const axioms = filtered.axioms.map(ontologyAxiomHtml).join("");
+  // 公理按类别分组；计数按**组**（两两互不相交的一组合成一条，图例里写清楚）。
+  const axiomGroupList = axiomGroups(filtered.axioms);
+  const axiomCount = axiomGroupList.reduce((total, group) => total + group.entries.length, 0);
+  const axioms = ontologyAxiomsHtml(axiomGroupList, lookups);
   const shown = filtered.individuals.slice(0, ONTOLOGY_INDIVIDUAL_LIMIT);
   const individuals = shown
-    .map((item) => ontologyIndividualHtml(item, slotById, classById))
+    .map((item) =>
+      ontologyIndividualHtml(item, slotById, classById, inferred.typesByIndividual.get(item.id) || []),
+    )
     .join("");
   const individualMore =
     filtered.individuals.length > shown.length
@@ -3020,10 +3369,10 @@ function ontologyListsHtml(model, query) {
     slotCount: filtered.slots.length,
     enumCount: filtered.enums.length,
     individualCount: filtered.individuals.length,
-    axiomCount: filtered.axioms.length,
-    axioms: axioms
-      ? `<ul class="ontology-list">${axioms}</ul>`
-      : none || `<p class="small muted">${esc(t("ontology.axioms.none"))}</p>`,
+    axiomCount,
+    // ontologyAxiomsHtml 自己带回容器（图例 <details> + 每类的 <section>/<ul>）：
+    // 外面再套一层 <ul> 会把 <section> 塞进列表里（无效标记）。
+    axioms: axioms || none || `<p class="small muted">${esc(t("ontology.axioms.none"))}</p>`,
     classes: classes ? `<ul class="ontology-list">${classes}</ul>` : none,
     slots: slots ? `<ul class="ontology-list">${slots}</ul>` : none,
     enums: enums ? `<ul class="ontology-list">${enums}</ul>` : none,
@@ -3033,8 +3382,20 @@ function ontologyListsHtml(model, query) {
   };
 }
 
-function ontologyModalHtml(agent, data, query) {
+/** 文本查看器里那条「新标签页打开本体图」的链接（agent 缺 id 就不画）。 */
+function ontologyGraphLink(agent) {
+  const id = agent && agent.id;
+  if (!id) return "";
+  return `<a class="link ontology-graph-link" href="${esc(ontologyGraphUrl(id))}" target="_blank" rel="noopener" title="${esc(
+    t("ontology.graphHint"),
+  )}">${esc(t("ontology.graph"))}</a>`;
+}
+
+function ontologyModalHtml(agent, data, query, reason = {}) {
   const model = ontologyModel(data);
+  const reasonError = reason.error || "";
+  const reasonEngine = reason.engine || "";
+  const reasoning = Boolean(reason.running);
   // 全部源都没取到 / 没解析出来时 `model` 是 null：那时**没有模型**，
   // 不是「搜索没匹配」—— 一句「没有匹配的条目」会把这两件事说成一件。
   const hasModel = Boolean(data && data.model);
@@ -3059,7 +3420,7 @@ function ontologyModalHtml(agent, data, query) {
     <input id="ontology-search" class="ontology-search" type="search" autocomplete="off"
       placeholder="${esc(t("ontology.search"))}" value="${esc(query || "")}" />
     ${warnings ? `<ul class="ontology-warnings">${warnings}</ul>` : ""}
-    ${ontologyReasoningHtml(model)}
+    ${ontologyReasoningHtml(model, reasonError, reasonEngine, reasoning)}
     <section class="ontology-section">
       <h3 id="ontology-classes-title">${esc(t("ontology.classes"))} (${lists.classCount})</h3>
       <div id="ontology-classes">${lists.classes}</div>
@@ -3094,6 +3455,7 @@ function ontologyModalHtml(agent, data, query) {
     </section>`
       : ""}
     <footer>
+      ${ontologyGraphLink(agent)}
       <button class="btn ghost" type="button" data-act="ontology-refresh">${esc(t("ontology.refresh"))}</button>
       <button class="btn" data-close="1" type="button">${esc(t("ontology.close"))}</button>
     </footer>`;
@@ -3128,7 +3490,7 @@ async function openOntologyDialog(agentId) {
     toast(t("ontology.retired"), "warn");
     return "";
   }
-  ontologyView = { id, agent, data: null, query: "" };
+  ontologyView = { id, agent, data: null, query: "", reasonError: "", reasonEngine: "" };
   openModal(`<h2>${esc(t("ontology.title"))}</h2><p class="sub">${esc(t("ontology.loading"))}</p>`, {
     className: "ontology-modal",
   });
@@ -3160,6 +3522,7 @@ async function loadOntology(id, refresh) {
     // 智能体时，旧那一条会晚回来 —— 只许最新一号写进视图。
     if (!ontologyView || ontologyView.id !== id || seq !== ontologySeq) return;
     ontologyView.data = data;
+    ontologyView.reasonError = "";
   } catch (error) {
     if (!ontologyView || ontologyView.id !== id || seq !== ontologySeq) return;
     ontologyView.loading = false;
@@ -3186,6 +3549,44 @@ async function loadOntology(id, refresh) {
   paintOntology(true);
 }
 
+/** 弹窗里当前展开着的 <details>（按 summary 文本认）：重画列表前后保住展开状态。 */
+function ontologyOpenDetails() {
+  const open = [];
+  document.querySelectorAll(".ontology-modal details[open]").forEach((node) => {
+    const summary = node.querySelector("summary");
+    if (summary) open.push(summary.textContent);
+  });
+  return open;
+}
+
+function ontologyRestoreDetails(open) {
+  if (!open || !open.length) return;
+  const wanted = new Set(open);
+  document.querySelectorAll(".ontology-modal details").forEach((node) => {
+    const summary = node.querySelector("summary");
+    if (summary && wanted.has(summary.textContent)) node.open = true;
+  });
+}
+
+/** 推理跑完（或失败）只重画横幅与列表：搜索框的输入与光标留在原地。 */
+function paintOntologyReasoning() {
+  if (!ontologyView || !ontologyView.data || !ontologyView.data.model) return;
+  const model = ontologyModel(ontologyView.data);
+  const html = ontologyReasoningHtml(
+    model,
+    ontologyView.reasonError || "",
+    ontologyView.reasonEngine || "",
+    Boolean(ontologyView.reasoning),
+  );
+  const current = $("#ontology-reasoning");
+  if (current) {
+    if (html) current.outerHTML = html;
+    else current.remove();
+  }
+  // 推断结果变了，卡片上的「推断父类 / 推断类型」也得跟着变。
+  paintOntology(false);
+}
+
 function paintOntology(full) {
   if (!ontologyView || !ontologyView.data) return;
   const { agent, data, query } = ontologyView;
@@ -3206,7 +3607,14 @@ function paintOntology(full) {
     // 重画整页时先撤掉上一次还没触发的搜索防抖：旧回调会对着新 DOM 再重建一遍
     // （还会把刚展开的 <details> 收回去）。
     clearTimeout(ontologySearchTimer);
-    openModal(ontologyModalHtml(agent, data, query), { className: "ontology-modal" });
+    openModal(
+      ontologyModalHtml(agent, data, query, {
+        error: ontologyView.reasonError || "",
+        engine: ontologyView.reasonEngine || "",
+        running: Boolean(ontologyView.reasoning),
+      }),
+      { className: "ontology-modal" },
+    );
     const search = $("#ontology-search");
     if (search) {
       // 每次击键整段重建列表（50 个体 × 20 字段 × 5 值）会卡；压一小段再画。
@@ -3219,6 +3627,9 @@ function paintOntology(full) {
     return;
   }
   // 只换列表：搜索框本身不重画，光标与输入法都在原地。
+  // 展开着的卡片（类 / 个体 / 图例）要保住 —— 每按一次键就全收回去，等于把人刚
+  // 展开的那张看丢了。
+  const open = ontologyOpenDetails();
   const lists = ontologyListsHtml(ontologyModel(data), query);
   const boxes = [
     ["#ontology-classes", "#ontology-classes-title", "ontology.classes", lists.classes, lists.classCount],
@@ -3239,6 +3650,7 @@ function paintOntology(full) {
     if (node) node.innerHTML = html;
     if (heading) heading.textContent = `${t(key)} (${count})`;
   }
+  ontologyRestoreDetails(open);
 }
 
 function openRemoveAgentDialog() {

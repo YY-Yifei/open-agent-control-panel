@@ -1824,7 +1824,8 @@ body.resizing {
 .ontology-list summary { cursor: pointer; }
 .ontology-label { color: var(--muted); margin-left: 4px; }
 .ontology-desc { margin: 4px 0; color: var(--text); line-height: 1.55; overflow-wrap: anywhere; }
-.ontology-parents { margin: 4px 0; font-size: 11px; color: var(--muted); }
+.ontology-parents,
+.ontology-inferred { margin: 4px 0; font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 .ontology-values { margin-top: 4px; font-size: 11px; overflow-wrap: anywhere; }
 .ontology-meta { margin-top: 2px; font-size: 11px; }
 .ontology-values code { margin-right: 6px; }
@@ -1849,7 +1850,28 @@ body.resizing {
 }
 
 /* 公理区与推理横幅：一致 / 不一致是唯一的状态信号，不能没有样式。 */
-.ontology-axiom code { font-size: 11px; overflow-wrap: anywhere; }
+.ontology-list li.ontology-axiom { font-size: 11px; overflow-wrap: anywhere; }
+/* 公理区现在按类别分块、块头是 h4、上面一段可折叠的图例。 */
+.ontology-axiom-legend { margin-bottom: 8px; font-size: 11px; }
+.ontology-axiom-legend summary { cursor: pointer; color: var(--muted); }
+.ontology-axiom-legend p { margin: 4px 0 0; font-size: 11px; line-height: 1.5; }
+.ontology-axiom-group { margin-bottom: 8px; }
+.ontology-axiom-group h4 { margin: 8px 0 2px; font-size: 11px; color: var(--muted); font-weight: 600; }
+/* 推断出来的父类 / 类型与父类行同一外观（见上），但写着「推断」：与声明分开画。 */
+/* 推理横幅上的引擎选择与运行按钮。 */
+.ontology-reasoning-actions { display: inline-flex; align-items: center; gap: 6px; margin-left: auto; }
+.ontology-engine-select {
+  font: inherit;
+  font-size: 12px;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+}
+/* 推理在跑时下拉与按钮一起禁用：外观要一起变淡，别一个灰一个看着还能点。 */
+.ontology-engine-select:disabled { opacity: .55; cursor: default; }
+.ontology-reasoning-detail summary { cursor: pointer; font-size: 11px; color: var(--muted); }
 .ontology-reasoning {
   margin: 0 0 10px;
   padding: 8px 10px;
@@ -1866,3 +1888,194 @@ body.resizing {
 .ontology-reasoning-line { margin: 2px 0; overflow-wrap: anywhere; }
 .ontology-engine-ok { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .ontology-engine-off { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
+
+
+/* ---------------------------------------------------------------- 本体图页
+ *
+ * 独立的一页（/ontology?agent=…），从文本型的本体查看器里新开标签页进来。
+ * 画法是 HTML 卡片 + 一层 SVG 连线：卡片按内容自然撑开，连线只在卡片边框之间
+ * 走；颜色一律取 token，深色/浅色同一套。
+ */
+
+.ontology-page {
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.6 var(--font);
+  min-height: 100vh;
+  margin: 0;
+}
+
+.ontology-main {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 14px 18px 40px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ontology-sub { margin: 0; color: var(--muted); font-size: 12px; }
+.ontology-counts-line { font-size: 12px; color: var(--muted); }
+.ontology-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+
+.og-search {
+  width: 220px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  font-size: 12px;
+}
+.og-search:focus { outline: none; border-color: var(--accent); }
+
+.og-toggles { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; color: var(--muted); }
+.og-toggle { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.og-toggle input { margin: 0; }
+
+.og-swatch { width: 26px; height: 8px; flex: none; }
+.og-swatch line { stroke-width: 1.5; }
+.og-swatch-subclass line { stroke: var(--muted); }
+.og-swatch-slot line { stroke: var(--accent); }
+.og-swatch-equivalence line { stroke: var(--muted); stroke-dasharray: 2 3; }
+.og-swatch-disjoint line { stroke: var(--danger); stroke-dasharray: 5 3; }
+
+.ontology-body { display: flex; gap: 14px; align-items: flex-start; }
+
+.ontology-stage {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg-soft);
+}
+
+.ontology-canvas { position: relative; }
+.og-edges { position: absolute; inset: 0; pointer-events: none; overflow: visible; }
+
+.og-node {
+  position: absolute;
+  left: 0;
+  top: 0;
+  max-width: 240px;
+  min-width: 96px;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  color: var(--text);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+  line-height: 1.35;
+  cursor: pointer;
+  user-select: none;
+}
+.og-node:hover { border-color: var(--accent); }
+.og-node:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.og-node.og-selected { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-soft); }
+.og-node.og-neighbor { border-color: var(--accent); }
+.og-node.og-hit { border-color: var(--accent); background: var(--accent-soft); }
+.og-node.og-dim { opacity: .32; }
+
+.og-enum { border-style: dashed; }
+
+.og-node-title { display: flex; flex-direction: column; gap: 1px; }
+.og-node-label { font-weight: 600; overflow-wrap: anywhere; }
+.og-node-id { font-family: var(--mono); font-size: 10px; color: var(--muted); overflow-wrap: anywhere; }
+.og-node-attrs {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  border-top: 1px dashed var(--line);
+  padding-top: 3px;
+  font-size: 10px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.og-attr-name { color: var(--text); }
+.og-attr-more { color: var(--muted); }
+.og-node-count { font-size: 10px; color: var(--muted); }
+
+.og-edge path { fill: none; stroke-width: 1.2; }
+.og-edge-subclass path { stroke: var(--muted); }
+.og-edge-slot path { stroke: var(--accent); }
+.og-edge-equivalence path { stroke: var(--muted); stroke-dasharray: 2 4; }
+.og-edge-disjoint path { stroke: var(--danger); stroke-dasharray: 5 4; }
+.og-edge-dim { opacity: .18; }
+
+.og-arrow-subclass path { fill: var(--muted); }
+.og-arrow-slot path { fill: var(--accent); }
+
+.og-edge-label {
+  font-size: 10px;
+  fill: var(--muted);
+  text-anchor: middle;
+  dominant-baseline: central;
+  paint-order: stroke;
+  stroke: var(--bg-soft);
+  stroke-width: 3px;
+  stroke-linejoin: round;
+}
+
+.ontology-detail {
+  width: 340px;
+  flex: none;
+  max-height: calc(100vh - 150px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  padding: 10px 12px;
+  font-size: 12px;
+}
+
+@media (max-width: 900px) {
+  .ontology-body { flex-direction: column; }
+  .ontology-detail { width: 100%; max-height: none; }
+}
+
+.og-detail-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
+.og-detail-head h3 { margin: 0; font-size: 14px; }
+.og-detail-desc { margin: 4px 0 8px; color: var(--muted); line-height: 1.55; overflow-wrap: anywhere; }
+.og-detail-section { margin: 10px 0 0; }
+.og-detail-section h4 { margin: 0 0 4px; font-size: 11px; color: var(--muted); font-weight: 600; }
+.og-detail-section h5 { margin: 6px 0 2px; font-size: 10px; color: var(--muted); font-weight: 600; }
+
+.og-chips { display: flex; flex-wrap: wrap; gap: 4px; }
+.og-chip {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-soft);
+  color: var(--text);
+  font: inherit;
+  font-size: 11px;
+  padding: 1px 8px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.og-chip:hover { border-color: var(--accent); color: var(--accent); }
+
+.og-slot-list, .og-ind-list, .og-axioms { list-style: none; margin: 0; padding: 0; }
+.og-slot-row { padding: 3px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.og-slot-row:first-child { border-top: 0; }
+.og-slot-desc { font-size: 11px; margin-top: 1px; }
+.og-slot-arrow { color: var(--muted); }
+.og-type { font-family: var(--mono); font-size: 11px; color: var(--muted); }
+.og-flag { color: var(--muted); font-size: 10px; }
+
+.og-ind { padding: 2px 0; }
+.og-ind summary { cursor: pointer; }
+.og-ind-field { font-size: 11px; padding-left: 12px; overflow-wrap: anywhere; }
+.og-axioms li { font-size: 11px; overflow-wrap: anywhere; padding: 1px 0; }
+.og-values { overflow-wrap: anywhere; }
+.og-values code { margin-right: 6px; }
+
+/* 反馈条在 <main> 之外：与 main 的内容列（max-width 1400 − 两侧 18px 内边距）对齐。 */
+.ontology-page > .notice { max-width: 1364px; width: calc(100% - 36px); margin: 0 auto 24px; }
+
+/* 文本查看器 footer 左边的「图表视图」链接：把按钮组推到右边，自己留在左侧。 */
+.ontology-graph-link { margin-right: auto; align-self: center; color: var(--accent); font-size: 12px; }

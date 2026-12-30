@@ -15,6 +15,11 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -30,6 +35,7 @@ CARD_URL = "https://agent.example.com/.well-known/agent-card.json"
 OWL_URL = "https://agent.example.com/ontology/ontology.ttl"
 LINKML_URL = "https://agent.example.com/ontology/schema.yaml"
 IMPORT_URL = "https://agent.example.com/ontology/base.ttl"
+ROOT = Path(__file__).resolve().parent.parent
 
 OWL_TTL = """
 @prefix owl: <http://www.w3.org/2002/07/owl#> .
@@ -363,6 +369,106 @@ def test_the_axioms_endpoint_lists_and_filters(monkeypatch, tmp_path) -> None:
         assert len(capped["items"]) == 1
         assert capped["truncated"] is True
         assert capped["total"] > 1
+
+
+LABELED_TTL = """
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix ex: <https://example.org/onto#> .
+
+<https://example.org/onto> a owl:Ontology .
+ex:Declaration a owl:Class ; rdfs:label "声明" .
+ex:hasTier a owl:ObjectProperty ; rdfs:label "所属档位" .
+ex:Declaration rdfs:subClassOf [
+    a owl:Restriction ;
+    owl:onProperty ex:hasTier ;
+    owl:cardinality "1"^^xsd:nonNegativeInteger
+] .
+"""
+
+
+def test_the_axioms_query_matches_the_labels_of_the_ids_it_references(monkeypatch, tmp_path) -> None:
+    """A reader searches with the words the page shows, not with internal ids."""
+    monkeypatch.setattr(service_mod, "probe_dl", lambda refresh=False: dict(NO_DL))
+    with _app(tmp_path) as (client, app):
+        fetcher = FakeFetcher({OWL_URL: LABELED_TTL.encode("utf-8")})
+        agent_id = _register(client, app, fetcher, owl=OWL_URL)
+
+        payload = client.get(f"/api/panel/agents/{agent_id}/ontology/axioms").json()
+        assert payload["total"] >= 1
+
+        by_label = client.get(
+            f"/api/panel/agents/{agent_id}/ontology/axioms", params={"q": "所属档位"}
+        ).json()
+        assert by_label["total"] == 1
+        assert by_label["items"][0]["category"] == "restriction"
+        # The class label reaches it too, and the id still works.
+        assert client.get(
+            f"/api/panel/agents/{agent_id}/ontology/axioms", params={"q": "声明"}
+        ).json()["total"] == 1
+        assert client.get(
+            f"/api/panel/agents/{agent_id}/ontology/axioms", params={"q": "hasTier"}
+        ).json()["total"] == 1
+        # A word nothing carries matches nothing — the filter did not become "everything".
+        assert client.get(
+            f"/api/panel/agents/{agent_id}/ontology/axioms", params={"q": "zzz"}
+        ).json()["total"] == 0
+
+
+def test_the_axiom_search_text_is_one_rule_on_both_sides() -> None:
+    """The viewer's search box (JS) and /ontology/axioms?q= (Python) must agree.
+
+    Two implementations in two languages: this runs the JS one in node and
+    compares the search text token for token, so a change on one side that the
+    other does not follow fails here instead of showing up as "the page finds it,
+    the tool does not".
+    """
+    node = shutil.which("node")
+    if node is None:
+        pytest.skip("node is not installed")
+    module = (ROOT / "src" / "oacp" / "web" / "ontology.js").as_uri()
+    model = {
+        "classes": [{"id": "Declaration", "label": "声明", "description": "一条声明"}],
+        "slots": [{"id": "hasTier", "label": "所属档位", "description": ""}],
+        "individuals": [{"id": "read", "label": "只读", "description": ""}],
+    }
+    item = {
+        "category": "restriction",
+        "onClass": "Declaration",
+        "onProperty": "hasTier",
+        "kind": "cardinality",
+        "value": 1,
+        "filler": None,
+    }
+    script = (
+        f'import {{ axiomSearchText }} from {json.dumps(module)};'
+        f"const model = {json.dumps(model, ensure_ascii=False)};"
+        f"const item = {json.dumps(item, ensure_ascii=False)};"
+        "const byId = (list) => new Map((list || []).map((entry) => [entry.id, entry]));"
+        "const lookups = {"
+        "  classById: byId(model.classes),"
+        "  slotById: byId(model.slots),"
+        "  individualById: byId(model.individuals),"
+        "};"
+        "process.stdout.write(axiomSearchText(item, lookups));"
+    )
+    done = subprocess.run(
+        [node, "--input-type=module", "-e", script],
+        capture_output=True,
+        # 显式 utf-8：node 写的是 utf-8，本机 locale（Windows 的 gbk）会把中文解码炸掉。
+        text=True,
+        encoding="utf-8",
+        timeout=30,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr
+
+    lookups = service_mod.OntologyService._axiom_lookups(model)
+    ours = service_mod.OntologyService._axiom_search_text(item, lookups)
+    assert done.stdout.strip() == ours
+    # and the label really is in there (otherwise equality would be vacuous)
+    assert "所属档位" in ours
 
 
 def test_reasoning_reports_unsatisfiable_classes_through_both_engines(monkeypatch, tmp_path) -> None:

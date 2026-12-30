@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">  <!-- boot() switches this to "en" for an en-preferring browser -->
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>本体图 · 智能体面板</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body class="ontology-page">
+  <!-- 本体图是独立的一页（/ontology?agent=…），从文本型的本体查看器里新开标签页进来：
+       一份模型，两种读法 —— 文本查看器不动，这一页只做可视化。 -->
+  <header class="community-top">
+    <a class="brand" href="/">智能体面板</a>
+    <span class="community-title" id="title">本体图</span>
+    <a class="link" href="/" data-back>返回面板</a>
+  </header>
+
+  <main class="ontology-main">
+    <p class="ontology-sub" id="sub"></p>
+    <div class="ontology-bar">
+      <span class="ontology-counts-line" id="counts"></span>
+      <input id="og-search" class="og-search" type="search" autocomplete="off" />
+      <span class="og-toggles" id="toggles"></span>
+    </div>
+    <p class="small muted" id="orphans" hidden></p>
+
+    <div class="ontology-body">
+      <div class="ontology-stage" id="stage">
+        <div class="ontology-canvas" id="canvas">
+          <svg class="og-edges" id="edges" aria-hidden="true"></svg>
+          <div id="nodes"></div>
+        </div>
+      </div>
+      <aside class="ontology-detail" id="detail"></aside>
+    </div>
+  </main>
+
+  <div class="notice" id="notice" hidden></div>
+  <script type="module">
+    import { boot } from "/static/ontologypage.js";
+    boot().catch((error) => {
+      const notice = document.getElementById("notice");
+      notice.hidden = false;
+      notice.dataset.kind = "error";
+      notice.textContent = String((error && error.message) || error);
+    });
+  </script>
+</body>
+</html>

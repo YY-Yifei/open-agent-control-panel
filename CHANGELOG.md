@@ -6,6 +6,45 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The ontology viewer links to a graph view that opens in a new tab.** The text viewer
+  (modal) is unchanged; its footer gains a "Graph view" link to `/ontology?agent=<id>`
+  (`target="_blank" rel="noopener"`). The page draws the same model: classes and enums as
+  cards (label, id, primitive slots, individual count), edges for subclass (child → parent),
+  slots whose range is a class/enum (domain → range, labelled), equivalences (dotted) and
+  disjointness (dashed, off by default, toggled from the legend). Components are laid out in
+  layers and shelf-packed; clicking a card opens a side panel with its parents, slots,
+  individuals and axioms (rendered through `describeAxiom`). Search highlights matching
+  nodes. The graph data/layout lives in `web/ontologygraph.js` (node-tested), the DOM in
+  `web/ontologypage.js`, and the document in `pages/ontology.html`; the route is `/ontology`.
+  No assistant declaration was added — the page is for people.
+
+- **The viewer can run reasoning itself.** The reasoning banner carries a
+  "Run reasoning" button and an engine selector (`auto` / `rl` / `dl`; an engine the
+  host cannot run is greyed out with the probe's own reason). It calls the existing
+  `/ontology/reason` endpoint — the same endpoint and cache `panel_ontology_reason`
+  uses, so what the page computes is what the model reads next. Inferred parents and
+  types are marked on the class and individual cards ("inferred", never mixed in with
+  asserted entries), with a collapsible detail list in the banner. Open `<details>`
+  stay open across search repaints.
+
+### Changed
+
+- **The ontology viewer's axiom section reads like sentences, not like a dump.**
+  Axioms are grouped by category (constraints / equivalences / disjointness / class
+  expressions / property axioms / individual axioms / imports) and each line is a
+  readable sentence with the OWL keyword kept in parentheses — label and id both
+  shown (`声明（Declaration） 的 所属档位（hasTier） 恰好有 1 个（cardinality 1）`).
+  A pairwise-disjoint clique collapses into one line (a chain A—B—C is *not* merged —
+  it is not a clique), and a short "how to read these lines" legend sits on top.
+  `describeAxiom` / `describeAxiomEntry` / `axiomGroups` live in `web/ontology.js`;
+  the assistant tool keeps the compact `formatAxiom` reading unchanged.
+- The axiom search now matches the **labels and descriptions of the ids an axiom
+  references**, so searching for a name the page shows ("所属档位") finds the axiom
+  that writes an id ("hasTier"). `web/ontology.js`'s `axiomSearchText` and the
+  backend's `_axiom_search_text` are pinned to agree token for token by a test that
+  runs the JS in node.
 ## [0.27.0] — 2026-12-30
 
 ### Added
