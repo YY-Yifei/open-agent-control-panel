@@ -875,9 +875,16 @@ test("an unknown argument is refused instead of being silently ignored", async (
   assert.match(result.parts[0].text, /unexpected/);
 });
 
-test("a call that overruns its deadline is reported as rejected, not late ok", async () => {
+test("a call that overruns its deadline is reported as rejected, not late ok", { timeout: 5000 }, async (t) => {
   // A body that ignores the signal must not keep the invoke pending: the server
   // stopped waiting, and a later "ok" would be a success nobody asked for.
+  //
+  // The deadline is driven by a mocked timer. A wall-clock bound (elapsed < 1500)
+  // measured the machine: it passed at 185 ms when this file ran alone and failed
+  // at 2436 ms under the full `node --test` run. Ticking the mock to the budget is
+  // the deterministic version — a body that sat on the 15 s default would not
+  // settle at all, so the rejection still proves the 200 ms deadline was honoured.
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   const { ui } = fakeHost({});
   let land;
   const api = () => new Promise((resolve) => {
@@ -885,13 +892,14 @@ test("a call that overruns its deadline is reported as rejected, not late ok", a
   });
   const catalog = createCatalog({ api, ui });
 
-  const started = Date.now();
-  const result = await catalog.execute({ name: "panel_list_agents", arguments: {}, deadlineMs: 200 });
-  const elapsed = Date.now() - started;
+  // Tick to the declared deadline, not to the internal budget (floor(200 * 0.9)
+  // = 180): the test should keep passing when that factor is tweaked.
+  const pending = catalog.execute({ name: "panel_list_agents", arguments: {}, deadlineMs: 200 });
+  t.mock.timers.tick(200);
+  const result = await pending;
 
   assert.equal(result.status, "rejected");
   assert.equal(result.reason, "busy");
-  assert.ok(elapsed < 1500, `expected a prompt refusal, took ${elapsed}ms`);
 
   land({ items: [] }); // the flight lands after we stopped caring
 });
