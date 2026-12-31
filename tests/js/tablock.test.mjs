@@ -9,8 +9,12 @@ function fakeStorage() {
   const memory = new Map();
   const storage = {
     writes: 0,
+    reads: 0,
     memory,
-    getItem: (key) => (memory.has(key) ? memory.get(key) : null),
+    getItem: (key) => {
+      storage.reads += 1;
+      return memory.has(key) ? memory.get(key) : null;
+    },
     setItem: (key, value) => {
       storage.writes += 1;
       memory.set(key, String(value));
@@ -20,21 +24,55 @@ function fakeStorage() {
   return storage;
 }
 
+/** 一个能投递消息的 BroadcastChannel 替身：真频道在测试里不建（会拖住进程）。 */
+function fakeChannelHub() {
+  const byName = new Map();
+  class FakeBroadcastChannel {
+    constructor(name) {
+      this.name = name;
+      this.onmessage = null;
+      if (!byName.has(name)) byName.set(name, new Set());
+      byName.get(name).add(this);
+    }
+    postMessage(data) {
+      for (const other of byName.get(this.name) || []) {
+        if (other !== this) other.onmessage?.({ data });
+      }
+    }
+    close() {
+      byName.get(this.name)?.delete(this);
+    }
+  }
+  return {
+    FakeBroadcastChannel,
+    deliver: (name, data) => {
+      for (const channel of byName.get(name) || []) channel.onmessage?.({ data });
+    },
+  };
+}
+
 /** A tab lock wired to a fake store, a manual clock and no BroadcastChannel. */
-function harness(t, { storage = fakeStorage(), onChange } = {}) {
-  t.mock.timers.enable({ apis: ["setInterval"] });
+function harness(
+  t,
+  { storage = fakeStorage(), onChange, ownerKey, channelName, startAt, timers = true, channel = null } = {},
+) {
+  if (timers) t.mock.timers.enable({ apis: ["setInterval"] });
   // A real channel would keep this test process alive after the run.
   const RealChannel = globalThis.BroadcastChannel;
-  delete globalThis.BroadcastChannel;
+  if (channel) globalThis.BroadcastChannel = channel;
+  else delete globalThis.BroadcastChannel;
   t.after(() => {
+    if (channel) delete globalThis.BroadcastChannel;
     if (RealChannel) globalThis.BroadcastChannel = RealChannel;
   });
-  const clock = { now: NOW };
+  const clock = { now: startAt ?? NOW };
   const flips = [];
   const lock = createTabLock({
     storage,
     now: () => clock.now,
     onChange: onChange || ((leader) => flips.push(leader)),
+    ...(ownerKey ? { ownerKey } : {}),
+    ...(channelName ? { channelName } : {}),
   });
   return { lock, clock, flips, storage };
 }
@@ -126,6 +164,81 @@ test("start() twice does not stack a second heartbeat", (t) => {
   storage.writes = 0;
   t.mock.timers.tick(BEAT);
   assert.equal(storage.writes, 1, "one interval, one beat");
+});
+
+test("two locks with different ownerKey do not contend with each other", (t) => {
+  // 面板页与本体图页的助手各自一把锁：同一个浏览器里两把锁必须能同时当 leader，
+  // 否则两页互相抢锁、后开的那页永远拿不到。ownerKey 就是这条分界线。
+  const storage = fakeStorage();
+  const pageOwner = "oacp.ontology.agent.owner.a_1";
+  const panel = harness(t, { storage });
+  const page = harness(t, {
+    storage,
+    ownerKey: pageOwner,
+    channelName: "oacp.ontology.agent",
+    timers: false,
+  });
+
+  assert.equal(panel.lock.start(), true);
+  assert.equal(page.lock.start(), true, "a different ownerKey is a different lock");
+  assert.deepEqual(panel.flips, [true]);
+  assert.deepEqual(page.flips, [true]);
+  assert.ok(storage.memory.has(OWNER_KEY), "the panel lock keeps its own beat");
+  assert.ok(storage.memory.has(pageOwner), "the ontology lock publishes under its own key");
+
+  // 释放其中一把不该动到另一把的心跳。
+  page.lock.release();
+  assert.equal(page.lock.isLeader, false);
+  assert.equal(panel.lock.isLeader, true, "the panel lock is untouched");
+  assert.ok(!storage.memory.has(pageOwner));
+  assert.ok(storage.memory.has(OWNER_KEY), "the panel lock's beat survives");
+
+  // 心跳照常：面板锁只写自己那一把。
+  panel.clock.now += BEAT;
+  storage.writes = 0;
+  t.mock.timers.tick(BEAT);
+  assert.equal(storage.writes, 1, "only the surviving lock beats");
+});
+
+test("two locks sharing one ownerKey still elect exactly one leader", (t) => {
+  // 镜像：分 key 不能顺手把「一页一个连接」放松掉 —— 同一个 ownerKey 的两把锁
+  // （同一页的两个标签页）必须仍只有一个 leader。
+  const storage = fakeStorage();
+  const ownerKey = "oacp.ontology.agent.owner.a_1";
+  const first = harness(t, { storage, ownerKey, channelName: "oacp.ontology.agent" });
+  first.lock.start();
+  // 后开的那一页晚了一毫秒：同一把 ownerKey 下，先到的那个保住锁。
+  const second = harness(t, {
+    storage,
+    ownerKey,
+    channelName: "oacp.ontology.agent",
+    startAt: NOW + 1,
+    timers: false,
+  });
+  second.lock.start();
+  assert.equal(first.lock.isLeader, true, "the earlier tab keeps the lock");
+  assert.equal(second.lock.isLeader, false, "the later tab yields");
+});
+
+test("a release on a shared channel only wakes the lock with the same ownerKey", (t) => {
+  // 本体图页按 agentId 分锁，但频道名是共用的：别人的 release 不该叫醒这边。
+  const hub = fakeChannelHub();
+  const storage = fakeStorage();
+  const { lock } = harness(t, {
+    storage,
+    ownerKey: "oacp.ontology.agent.owner.a",
+    channelName: "oacp.ontology.agent",
+    channel: hub.FakeBroadcastChannel,
+  });
+  assert.equal(lock.start(), true);
+
+  const reads = storage.reads;
+  hub.deliver("oacp.ontology.agent", { type: "release", ownerKey: "oacp.ontology.agent.owner.b" });
+  assert.equal(storage.reads, reads, "a foreign ownerKey's release is ignored");
+  assert.equal(lock.isLeader, true);
+
+  hub.deliver("oacp.ontology.agent", { type: "release", ownerKey: "oacp.ontology.agent.owner.a" });
+  assert.ok(storage.reads > reads, "a matching ownerKey's release wakes the lock");
 });
 
 test("no storage at all: every tab proceeds alone", (t) => {

@@ -143,9 +143,9 @@ function logEntry(role, text, tookSec) {
   return entry;
 }
 
-function readLog() {
+function readLog(key = LOG_KEY) {
   try {
-    const raw = localStorage.getItem(LOG_KEY);
+    const raw = localStorage.getItem(key);
     const parsed = raw ? JSON.parse(raw) : [];
     if (!Array.isArray(parsed)) return [];
     return parsed
@@ -157,9 +157,9 @@ function readLog() {
   }
 }
 
-function writeLog(entries) {
+function writeLog(entries, key = LOG_KEY) {
   try {
-    localStorage.setItem(LOG_KEY, JSON.stringify(entries.slice(-LOG_ROUNDS * 2)));
+    localStorage.setItem(key, JSON.stringify(entries.slice(-LOG_ROUNDS * 2)));
   } catch {
     /* quota or private mode: the transcript is a convenience, not a record */
   }
@@ -239,14 +239,26 @@ export async function openTarget(host, { kind, id } = {}) {
  * @param {object} options
  * @param {object} options.host   the `window.oacp` façade
  * @param {Function} [options.WebSocketImpl]
+ * @param {object} [options.scope] 换一页时的差量：本体图页的助手是同一套抽屉
+ *   （连接 / 重连 / 转录 / tablock），但换一份声明与指令、一份转录与一把锁：
+ *   - `page`: `"panel"`（默认）| `"ontology"`
+ *   - `agentId`: 本体图页绑定的智能体（那一页的参数里没有 id）
+ *   - `instructions`: 指令（默认面板的 INSTRUCTIONS）
+ *   - `logKey`: localStorage 里的转录键（默认 LOG_KEY）
+ *   - `lock`: `{ ownerKey, channelName }` —— 与面板的助手各用一把锁，互不抢
  */
-export function createAgentPanel({ host, WebSocketImpl } = {}) {
+export function createAgentPanel({ host, WebSocketImpl, scope } = {}) {
   const doc = typeof document !== "undefined" ? document : null;
+  const scopePage = (scope && scope.page) || "panel";
+  const scopeAgentId = (scope && scope.agentId) || "";
+  const instructions = (scope && scope.instructions) || INSTRUCTIONS;
+  const logKey = (scope && scope.logKey) || LOG_KEY;
+  const lockOptions = (scope && scope.lock) || {};
   let config = null;
   let client = null;
   let catalog = null;
   let tabLock = null;
-  let log = readLog();
+  let log = readLog(logKey);
   let attempt = 0;
   // When the user's line was handed over, in ms; ``0`` means nothing is in flight.
   // The round's duration is measured here rather than on the server because this
@@ -287,6 +299,8 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
     if (hint) hint.textContent = detail;
     const button = el("#agent");
     if (button) button.classList.toggle("online", state === "online");
+    // 页面可以按真实连接状态决定显不显示自己的容器（本体图页那一列就是这样出来的）。
+    if (scope && typeof scope.onStatus === "function") scope.onStatus(state);
   }
 
   /** The entry ships hidden in the markup; this is the only thing that reveals it. */
@@ -415,7 +429,7 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
   function remember(role, text, tookSec) {
     log.push(logEntry(role, text, tookSec));
     if (log.length > LOG_ROUNDS * 2) log = log.slice(-LOG_ROUNDS * 2);
-    writeLog(log);
+    writeLog(log, logKey);
   }
 
   // ------------------------------------------------------------------- ui seam
@@ -495,6 +509,9 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
     // 私钥）。抽屉不碰私钥、不自己签名 —— 它只把「读什么 / 发什么」交过去，
     // 于是「模型发的」与「人发的」是同一把钥、同一条签名路径。
     community: host.community || null,
+    // 本体图页的接缝（选中节点 / 搜索 / 连线开关）：这一层只转发，判据在页面那一侧。
+    // 面板页没有它 → `ui.graph` 是 null，那 8 条 page:"ontology" 的能力也不在声明里。
+    graph: host.graph || null,
     draft: (text, mode = "append") => {
       const input = el("#input");
       // On routes with no conversation open `#composer` is hidden, so a draft
@@ -834,10 +851,16 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
       setStatus("elsewhere");
       return;
     }
-    catalog = createCatalog({ api: host.api, ui, policy: (config && config.policy) || "act" });
+    catalog = createCatalog({
+      api: host.api,
+      ui,
+      policy: (config && config.policy) || "act",
+      page: scopePage,
+      agentId: scopeAgentId,
+    });
     const next = new AgentClient({
       url: withPanelToken(config.wsUrl),
-      instructions: INSTRUCTIONS,
+      instructions,
       handler: catalog,
       callbacks: callbacks(),
       WebSocketImpl,
@@ -968,7 +991,7 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
       // report, and the page is already showing its own error.
       return;
     }
-    if (!fetched || !fetched.enabled) return;
+    if (!fetched || !fetched.enabled) return null;
     config = fetched;
 
     // The label itself is a `data-i18n` node, so `applyLang()` keeps it current after
@@ -976,6 +999,7 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
     const model = el("#agent-model");
     if (model) model.textContent = config.modelHint ? ` · ${config.modelHint}` : "";
     tabLock = createTabLock({
+      ...lockOptions,
       onChange: (leader) => {
         if (leader) {
           // `writeLog` is the transcript's only durable copy, and a follower never
@@ -984,7 +1008,7 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
           // `history` silently loses the previous leader's turns (§D5's divergence).
           // Only turns are stored: chips and notes are live-only, so what survives is
           // the history the model sees, not every line the previous leader drew.
-          log = readLog();
+          log = readLog(logKey);
           renderLog();
           // No `revealEntry` here: `openConnection` reveals it on success, and an
           // unreachable server must leave the page exactly as it was.
@@ -1026,6 +1050,8 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
       });
     }
     // No class toggle: nothing in styles.css selects one.
+    // 返回 config：本体图页据此把助手那一列从 hidden 里放出来（enabled 才有）。
+    return config;
   }
 
   function bind() {
@@ -1064,7 +1090,7 @@ export function createAgentPanel({ host, WebSocketImpl } = {}) {
     if (clear) {
       clear.addEventListener("click", () => {
         log = [];
-        writeLog(log);
+        writeLog(log, logKey);
         renderLog();
         host.toast(host.t("agent.cleared"));
       });

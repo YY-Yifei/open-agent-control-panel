@@ -1783,7 +1783,8 @@ body.resizing {
 /* 比确认框宽：一张类/槽位表放不进 440px。限高与滚动沿用 .modal 的规则。 */
 .modal.ontology-modal { max-width: 720px; }
 
-.ontology-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.ontology-topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 8px; }
+.ontology-sources { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .ontology-badge-ok { border-color: var(--accent); color: var(--accent); background: var(--accent-soft); }
 .ontology-badge-error { border-color: var(--danger); color: var(--danger); background: var(--danger-soft); }
 .ontology-why { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
@@ -1897,18 +1898,28 @@ body.resizing {
  * 走；颜色一律取 token，深色/浅色同一套。
  */
 
+/* 本体图是独立的一页：整屏铺开 —— 页头一行，剩下的高度全给图（长宽都铺满）。
+   右边一列是「详情 + 本体助手」两块，不是挤在角落的一条窄块；窄屏退回纵向滚动。 */
 .ontology-page {
   background: var(--bg);
   color: var(--text);
   font: 14px/1.6 var(--font);
-  min-height: 100vh;
   margin: 0;
+  height: 100vh;
+  /* 手机浏览器上 100vh 是「大视口」：工具栏收起时比可见区高，而 overflow: hidden
+     又不能滚 —— 底部的助手输入框会被裁掉。dvh 跟着可见区走（旧引擎忽略这一行）。 */
+  height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .ontology-main {
-  max-width: 1400px;
-  margin: 0 auto;
-  padding: 14px 18px 40px;
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 12px 18px 16px;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -1941,15 +1952,32 @@ body.resizing {
 .og-swatch-equivalence line { stroke: var(--muted); stroke-dasharray: 2 3; }
 .og-swatch-disjoint line { stroke: var(--danger); stroke-dasharray: 5 3; }
 
-.ontology-body { display: flex; gap: 14px; align-items: flex-start; }
+/* 右列宽度只有这一处真源：栅格与反馈条的 max-width 都引用它。 */
+.ontology-page { --og-side-w: clamp(340px, 28vw, 460px); }
+
+.ontology-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) var(--og-side-w);
+  gap: 14px;
+  align-items: stretch;
+}
 
 .ontology-stage {
-  flex: 1 1 auto;
   min-width: 0;
+  min-height: 0;
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--bg-soft);
+}
+
+.ontology-side {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
 }
 
 .ontology-canvas { position: relative; }
@@ -2022,9 +2050,8 @@ body.resizing {
 }
 
 .ontology-detail {
-  width: 340px;
-  flex: none;
-  max-height: calc(100vh - 150px);
+  flex: 1 1 45%;
+  min-height: 0;
   overflow: auto;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -2033,9 +2060,26 @@ body.resizing {
   font-size: 12px;
 }
 
-@media (max-width: 900px) {
-  .ontology-body { flex-direction: column; }
-  .ontology-detail { width: 100%; max-height: none; }
+/* 这一页的内置助手：本体的专属助手（读本体 / 跑推理 / 指图上的节点）。
+   默认 hidden，连上了才展开 —— 没有 aaas 的部署里它不存在，而不是一个点不动的框。 */
+.ontology-assistant {
+  flex: 1 1 55%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--bg);
+  overflow: hidden;
+}
+.ontology-assistant .agent-log { padding: 10px 12px; }
+
+@media (max-width: 1000px) {
+  .ontology-page { height: auto; min-height: 100vh; overflow: visible; }
+  .ontology-body { grid-template-columns: minmax(0, 1fr); }
+  .ontology-stage { min-height: 60vh; }
+  .ontology-detail { max-height: 60vh; }
+  .ontology-assistant { min-height: 60vh; }
 }
 
 .og-detail-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; overflow-wrap: anywhere; }
@@ -2074,8 +2118,37 @@ body.resizing {
 .og-values { overflow-wrap: anywhere; }
 .og-values code { margin-right: 6px; }
 
-/* 反馈条在 <main> 之外：与 main 的内容列（max-width 1400 − 两侧 18px 内边距）对齐。 */
-.ontology-page > .notice { max-width: 1364px; width: calc(100% - 36px); margin: 0 auto 24px; }
+/* 反馈条在 <main> 之外，而这一页是定高的整屏布局：浮在图那一列的底部左端，
+   不占文档流 —— 居中的话宽屏会压到右列的助手输入框上。 */
+.ontology-page > .notice {
+  position: fixed;
+  left: 18px;
+  bottom: 18px;
+  z-index: 20;
+  width: max-content;
+  max-width: min(640px, calc(100vw - 36px - var(--og-side-w) - 14px));
+}
 
-/* 文本查看器 footer 左边的「图表视图」链接：把按钮组推到右边，自己留在左侧。 */
-.ontology-graph-link { margin-right: auto; align-self: center; color: var(--accent); font-size: 12px; }
+@media (max-width: 1000px) {
+  /* 窄屏回到纵向滚动布局：反馈条退回文档流，别盖在助手输入框上。 */
+  .ontology-page > .notice {
+    position: static;
+    width: auto;
+    max-width: none;
+    margin: 12px 18px 24px;
+  }
+}
+
+/* 文本查看器顶部的「图表视图」入口：sources 之后的右端按钮（不用滚到底才看得见）。 */
+.ontology-graph-link {
+  margin-left: auto;
+  align-self: center;
+  color: var(--accent);
+  border: 1px solid var(--accent);
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ontology-graph-link:hover { background: var(--accent-soft); }

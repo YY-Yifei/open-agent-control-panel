@@ -6,6 +6,40 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **The graph page grows its own assistant — an ontology-scoped one.** `/ontology?agent=<id>`
+  now carries an assistant column (hidden until the assistant actually connects, exactly
+  like the panel's drawer). It is the same drawer (`agent/panel.js`'s
+  `createAgentPanel({host, scope})` — connection, reconnect, transcript, tab lock), with a
+  different scope: a page-scoped catalog (`createCatalog({page:"ontology", agentId})`), its
+  own instructions (`ONTOLOGY_INSTRUCTIONS`), its own transcript key and its own lock
+  namespace (per agent id, so the graph page and the panel page can be used side by side;
+  two tabs of the same ontology still share one connection). Eight new **read-tier**
+  declarations, `page: "ontology"` — they are declared only on this page and the panel's
+  37 are not sent to it:
+  `ontology_overview(q?)`, `ontology_query(kind, name)` (class / slot / individual / enum —
+  the graph page draws enums too), `ontology_axioms(kind?, q?, limit?)`,
+  `ontology_reason(engine?, detail?)` — the four data tools share their formatting with
+  `panel_get_agent_ontology` / `panel_ontology_*` and hit the same endpoints;
+  and four graph actions: `graph_state()`, `graph_select(kind, id)`, `graph_search(text)`,
+  `graph_edges(kind, visible)` — which go through a `ui.graph` seam implemented by
+  `web/ontologypage.js` (select a node, write the search box, toggle an edge kind; the
+  model's click is the person's click). Declaration count 37 → 45 (read 29 → 37);
+  `oacp.ttl` carries the 8 new `Declaration` individuals and `oacp selfcheck` reconciles
+  all 45.
+
+### Changed
+
+- **The "Graph view" link moved from the viewer's footer to the top.** It now sits in a
+  top bar next to the source badges (a pill button on the right) — no more scrolling to
+  the very bottom to find it. The footer keeps only Refresh and Close.
+- **The graph page fills the viewport.** `.ontology-page` is a 100vh flex column, the
+  graph stage takes the whole remaining height and width, and the right column stacks
+  detail (top) and the ontology assistant (bottom); narrow screens fall back to a single
+  scrolling column. The notice is a floating strip instead of a flow element (the page no
+  longer scrolls as a document).
+
 ## [0.28.0] — 2026-12-31
 
 ### Added

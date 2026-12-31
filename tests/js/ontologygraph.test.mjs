@@ -18,7 +18,9 @@ const WEB = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "src", "oa
 const { buildOntologyGraph, edgeGeometry, layoutOntologyGraph, nodeKey } = await import(
   pathToFileURL(join(WEB, "ontologygraph.js")).href
 );
-const { TEXT, axiomRefs } = await import(pathToFileURL(join(WEB, "ontologypage.js")).href);
+const { TEXT, axiomRefs, createGraphSeam } = await import(
+  pathToFileURL(join(WEB, "ontologypage.js")).href
+);
 
 const MODEL = {
   classes: [
@@ -360,4 +362,70 @@ test("every og.* key the page asks for is defined in both page dictionaries", ()
     const missing = [...keys].filter((key) => !(key in TEXT[lang])).map((key) => `${key}@${lang}`);
     assert.deepEqual(missing, []);
   }
+});
+
+
+test("createGraphSeam: select / search / edges go through the page callbacks", () => {
+  // 图接缝的判据层（不碰 DOM）—— 替身不会和真实实现分叉，所以这里直接测真的那份。
+  const calls = [];
+  const view = {
+    selected: "",
+    query: "",
+    hiddenKinds: new Set(["disjoint"]),
+    nodes: [
+      { key: "class:Human", kind: "class", id: "Human", label: "Human" },
+      { key: "enum:Status", kind: "enum", id: "Status", label: "Status" },
+    ],
+    edges: [{}, {}],
+  };
+  const seam = createGraphSeam({
+    view,
+    selectNode: (key) => {
+      calls.push(["select", key]);
+      view.selected = key;
+    },
+    scrollToCard: (key) => calls.push(["scroll", key]),
+    writeSearch: (text) => calls.push(["search", text]),
+    syncToggle: (kind, visible) => calls.push(["toggle", kind, visible]),
+    highlight: () => calls.push(["highlight"]),
+  });
+
+  assert.deepEqual(seam.state(), {
+    nodes: 2,
+    edges: 2,
+    selected: null,
+    query: "",
+    hiddenKinds: ["disjoint"],
+    visibleKinds: ["subclass", "slot", "equivalence"],
+  });
+
+  assert.deepEqual(seam.select("class", "Human"), { kind: "class", id: "Human", label: "Human" });
+  assert.deepEqual(calls, [["select", "class:Human"], ["scroll", "class:Human"]]);
+  assert.deepEqual(seam.state().selected, { kind: "class", id: "Human", label: "Human" });
+  assert.throws(() => seam.select("class", "Ghost"), /no class named Ghost in this graph/);
+
+  calls.length = 0;
+  assert.equal(seam.search("hum"), "hum");
+  assert.equal(seam.state().query, "hum");
+  assert.deepEqual(calls, [["search", "hum"], ["highlight"]]);
+
+  calls.length = 0;
+  const shown = seam.edges("disjoint", true);
+  assert.deepEqual(shown.hiddenKinds, []);
+  assert.ok(shown.visibleKinds.includes("disjoint"));
+  assert.deepEqual(calls, [["toggle", "disjoint", true], ["highlight"]]);
+
+  // 另一条分支：把一类连线藏起来（graph_edges 的默认动作），勾选框收到的是 false。
+  calls.length = 0;
+  const hidden = seam.edges("slot", false);
+  assert.ok(hidden.hiddenKinds.includes("slot"));
+  assert.ok(!hidden.visibleKinds.includes("slot"));
+  assert.deepEqual(calls, [["toggle", "slot", false], ["highlight"]]);
+
+  // 清空搜索框也走同一条路。
+  calls.length = 0;
+  assert.equal(seam.search(""), "");
+  assert.equal(seam.state().query, "");
+  assert.deepEqual(calls, [["search", ""], ["highlight"]]);
+  assert.throws(() => seam.edges("bogus", true), /unknown edge kind: bogus/);
 });

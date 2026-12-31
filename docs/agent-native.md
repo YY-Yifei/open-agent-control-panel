@@ -203,7 +203,7 @@ stateless 下每轮必须自带 `history`。存浏览器，后端零改动，**v
 
 ---
 
-## 4. 能力目录（声明 37 + 隐藏 1）
+## 4. 能力目录（面板页声明 37 + 本体图页 8 + 隐藏 1）
 
 命名全部合协议正则 `^[a-z][a-z0-9_]{0,63}$`。
 
@@ -261,6 +261,16 @@ stateless 下每轮必须自带 `history`。存浏览器，后端零改动，**v
 > 搜索框高亮匹配节点、`og-*` 线型即图例。判据（谁连谁、谁在上谁在下、几何落点）在
 > `web/ontologygraph.js`（node 单测），DOM 在 `web/ontologypage.js`，文档在 `pages/ontology.html`。
 > **声明数不变（37）**：这一页只给人看，没有新增助手工具。
+> 2026-12-31 **本体图页长出自己的助手**（8 个 read 档，`page: "ontology"`，见 §4.7）——
+> 同一个抽屉（`agent/panel.js` 的 `scope`：换声明 / 指令 / 转录键 / 锁），
+> 四个读本体的（`ontology_overview` / `ontology_query` / `ontology_axioms` / `ontology_reason`，
+> 与面板页的 `panel_*` 那几个**共用同一份格式化函数**与同一条端点）加四个图上动作
+> （`graph_state` / `graph_select` / `graph_search` / `graph_edges`）。
+> 这 8 条只在 /ontology 声明（`createCatalog({page:"ontology"})`），面板页那 37 条也不发给它；
+> 锁与转录按 agentId 分开（两页可同时用）。声明数 37 → **45**（read 29 → 37），
+> `oacp.ttl` 同步加 8 个 Declaration、自检的计数跟着改。
+> 同一轮：查看器的「图表视图」链接从 footer 挪到**顶部条**（不用滚到底才看得见）；
+> /ontology 页改成满屏布局（左图满高 + 右列「详情 + 本体助手」）。
 
 ### 4.1 前端原生（13 个：12 read + 1 act）—— 只有浏览器能做
 
@@ -393,8 +403,9 @@ agent 的链。发帖的每一次都卡在用户眼前 —— 确认门里是**�
 | `panel_send_message` | 不是删掉，是**默认不声明**（§4.4） | 0 行，改策略 |
 
 `--agent-policy` 决定**声明期就减面**：`read` 策略下，act 与 destroy 根本不出现在
-declare 里。四档：`read`（29，含 2026-12-29 的 3 个本体 read 工具）/ `act`（+5=34，默认；3 个 `panel_*`
+declare 里。四档（面板页，37 条）：`read`（29，含 2026-12-29 的 3 个本体 read 工具）/ `act`（+5=34，默认；3 个 `panel_*`
 + 1 个 `ui_attach` + 1 个 `community_publish`）/ `all`（+2=36）/ `delegate`（+1=37，首版不默认声明）。
+本体图页的 8 条全是 read 档（`page: "ontology"`）：任何策略下都只发这 8 条，别的都不发。
 
 ### 4.6 准入判据：一个页面功能该不该也成为一个 function
 
@@ -419,6 +430,41 @@ declare 里。四档：`read`（29，含 2026-12-29 的 3 个本体 read 工具�
 
 **三处必须一致**：`agent/catalog.js` 的声明、`agent/panel.js` 的 `INSTRUCTIONS`、
 本文的能力表与档位计数。只改一处，等于让模型看见一个不存在的世界。
+
+### 4.7 本体图页的助手（8 个 read 档，`page: "ontology"`）
+
+`/ontology?agent=<id>` 那一页长出了**这个本体自己的助手**：同一个抽屉
+（`agent/panel.js` 的 `createAgentPanel({host, scope})` —— 连接 / 重连 / 转录 /
+tablock / 确认门都复用），但 `scope` 换掉四样：声明（`createCatalog({page:"ontology", agentId})`）、
+指令（`catalog.js` 的 `ONTOLOGY_INSTRUCTIONS`）、转录键（`oacp.ontology.agent.log.<id>`）、
+锁（`oacp.ontology.agent.owner.<id>`，与面板页的助手各用一把 —— 两页可以同时用；
+同一个本体多开时仍然只有一个连接）。这一页的参数里已经绑定了智能体，所以**没有 `id` 参数**。
+
+| function | 参数 | 做什么 | 档 |
+|---|---|---|---|
+| `ontology_overview(q?)` | `q` | 这一页所看智能体的本体：定义层 / 实例层 / 公理层计数（与 `panel_get_agent_ontology` 同一份格式化，`q` 与页面搜索框同一把尺子） | read |
+| `ontology_query(kind, name)` | `kind: class\|slot\|individual\|enum`, `name` | 聚焦一个条目：定义 + 相关公理 + 对它的推断（枚举多一层：把取值列出来） | read |
+| `ontology_axioms(kind?, q?, limit?)` | 同 `panel_ontology_axioms` | 公理层（restriction / equivalence / disjoint / classExpression / property / individual / import） | read |
+| `ontology_reason(engine?, detail?)` | `engine: auto\|rl\|dl`, `detail: summary\|types\|hierarchy` | 跑推理：一致性 / 不可满足类 / 冲突 / 推断（写明引擎；推断不是声明） | read |
+| `graph_state()` | — | 这张图现在什么样：节点 / 连线数、选中的节点、搜索框里的词、隐藏了哪些连线 | read |
+| `graph_select(kind, id)` | `kind: class\|enum`, `id` | 选中一个节点（等价于点一下卡片）：高亮 + 滚进视野 + 右侧详情换成它 | read |
+| `graph_search(text)` | `text` | 把词写进搜索框并高亮（空串 = 清空），与用户手打同一个过滤 | read |
+| `graph_edges(kind, visible)` | `kind: subclass\|slot\|equivalence\|disjoint`, `visible` | 显示 / 隐藏某一类连线（图例里的勾选框同一个开关） | read |
+
+**为什么全是 read 档**：读本体、跑推理（派生的计算，服务端有成本守卫与缓存）、
+改页面显示（选中 / 高亮 / 勾选框，可逆、没有可丢的东西）—— 与 `ui_theme` / `ui_layout`
+同一条判据：read 档管的是「会不会动数据」，不是「会不会动像素」。这一页**没有**任何
+act / destroy 能力：它不写本体、不发帖、不改会话。
+
+**图接缝**：`graph_*` 四条不碰 DOM，只打到注入的 `ui.graph`（`ontologypage.js` 实现：
+`state()` / `select(kind,id)` / `search(text)` / `edges(kind,visible)`）。没接上就明说
+「this page has no ontology graph」，不是 TypeError —— 与 `ui.layout` 的守卫同一条规矩。
+判据仍只在页面那一侧：模型选中节点与用户点卡片是同一张卡、同一个搜索框、同一排勾选框。
+
+**三处一致**（这一页的版本）：`agent/catalog.js` 里 `page: "ontology"` 的 8 条声明、
+`catalog.js` 的 `ONTOLOGY_INSTRUCTIONS`、本节的能力表与计数；另外 `oacp.ttl` 的
+45 个 Declaration 由 `oacp selfcheck` 与 `catalog_facts()` 对账（`catalog_facts`
+按 `tier: TIER_` 切块，不认 `page` —— 45 条一条都不能少）。
 
 ---
 

@@ -4,7 +4,7 @@
 # 这份文件说的就是控制面板自己（不是某个被托管的智能体）：
 #   · 四个档位 read / act / destroy / delegate，两两不同
 #   · 四个部署策略（--agent-policy）各自暴露哪些档位
-#   · 内置助手能调用的 37 个声明，每个恰好属于一个档位
+#   · 内置助手能调用的 45 个声明（面板页 37 + 本体图页 8），每个恰好属于一个档位
 #   · 两个推理引擎（RL = owlrl，DL = HermiT）与三种本体源格式
 #
 # 它走的是面板读别人的同一条管线：
@@ -189,9 +189,9 @@ oacp:DelegateDeclaration a owl:Class ;
         )
     ] .
 
-# ── 37 条能力声明（照 catalog.js 抄下来的：名字 + 档位） ────────────────────
+# ── 45 条能力声明（照 catalog.js 抄下来的：名字 + 档位） ────────────────────
 
-# read 档（29）
+# read 档（37）
 oacp:ui_theme a owl:NamedIndividual , oacp:Declaration ;
     oacp:hasTier oacp:read .
 
@@ -277,6 +277,31 @@ oacp:community_posts a owl:NamedIndividual , oacp:Declaration ;
     oacp:hasTier oacp:read .
 
 oacp:community_post a owl:NamedIndividual , oacp:Declaration ;
+    oacp:hasTier oacp:read .
+
+# 本体图页（/ontology）那一份助手的 8 条：全是 read 档，只读这个本体、跑推理、指图上的节点。
+oacp:ontology_overview a owl:NamedIndividual , oacp:Declaration ;
+    oacp:hasTier oacp:read .
+
+oacp:ontology_query a owl:NamedIndividual , oacp:Declaration ;
+    oacp:hasTier oacp:read .
+
+oacp:ontology_axioms a owl:NamedIndividual , oacp:Declaration ;
+    oacp:hasTier oacp:read .
+
+oacp:ontology_reason a owl:NamedIndividual , oacp:Declaration ;
+    oacp:hasTier oacp:read .
+
+oacp:graph_state a owl:NamedIndividual , oacp:Declaration ;
+    oacp:hasTier oacp:read .
+
+oacp:graph_select a owl:NamedIndividual , oacp:Declaration ;
+    oacp:hasTier oacp:read .
+
+oacp:graph_search a owl:NamedIndividual , oacp:Declaration ;
+    oacp:hasTier oacp:read .
+
+oacp:graph_edges a owl:NamedIndividual , oacp:Declaration ;
     oacp:hasTier oacp:read .
 
 

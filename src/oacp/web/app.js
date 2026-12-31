@@ -3446,7 +3446,10 @@ function ontologyModalHtml(agent, data, query, reason = {}) {
   return `
     <h2>${esc(t("ontology.title"))}${agent && agent.name ? ` · ${esc(agent.name)}` : ""}</h2>
     ${sub ? `<p class="sub">${esc(sub)}</p>` : ""}
-    <div class="ontology-sources">${sources.map(ontologySourceBadge).join("")}</div>
+    <div class="ontology-topbar">
+      <div class="ontology-sources">${sources.map(ontologySourceBadge).join("")}</div>
+      ${ontologyGraphLink(agent)}
+    </div>
     ${body}
     ${raw
       ? `<section class="ontology-raw">
@@ -3455,7 +3458,6 @@ function ontologyModalHtml(agent, data, query, reason = {}) {
     </section>`
       : ""}
     <footer>
-      ${ontologyGraphLink(agent)}
       <button class="btn ghost" type="button" data-act="ontology-refresh">${esc(t("ontology.refresh"))}</button>
       <button class="btn" data-close="1" type="button">${esc(t("ontology.close"))}</button>
     </footer>`;

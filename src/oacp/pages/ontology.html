@@ -9,7 +9,8 @@
 </head>
 <body class="ontology-page">
   <!-- 本体图是独立的一页（/ontology?agent=…），从文本型的本体查看器里新开标签页进来：
-       一份模型，两种读法 —— 文本查看器不动，这一页只做可视化。 -->
+       一份模型，两种读法 —— 文本查看器不动，这一页只做可视化。
+       整屏铺开：左边是满高的图，右边一列是「详情 + 本体的专属助手」。 -->
   <header class="community-top">
     <a class="brand" href="/">智能体面板</a>
     <span class="community-title" id="title">本体图</span>
@@ -32,7 +33,28 @@
           <div id="nodes"></div>
         </div>
       </div>
-      <aside class="ontology-detail" id="detail"></aside>
+      <div class="ontology-side">
+        <aside class="ontology-detail" id="detail"></aside>
+        <!-- 本体的专属助手：读这个本体（定义 / 实例 / 公理）、跑推理、把用户指到图上的某个节点。
+             容器不叫 #agent-drawer —— 那是面板页抽屉的开关目标（Esc / 关闭按钮会把它藏起来），
+             这一页的助手是常驻的一列，连上了才从 hidden 里出来。内部仍是 panel.js 认的那套 #agent-* 节点。 -->
+        <section class="ontology-assistant" id="ontology-agent" aria-labelledby="agent-title" hidden>
+          <header class="agent-head">
+            <span class="agent-dot" id="agent-dot" data-state="offline"></span>
+            <strong><span id="agent-title">本体助手</span><span id="agent-model"></span></strong>
+            <span class="agent-hint" id="agent-hint"></span>
+            <button class="link" id="agent-stop" type="button" hidden>停止</button>
+            <button class="link" id="agent-clear" type="button">清空</button>
+          </header>
+          <div class="agent-log" id="agent-log" aria-live="polite"></div>
+          <form class="composer agent-compose" id="agent-form">
+            <div class="composer-inner">
+              <textarea id="agent-input" rows="1" placeholder="问我这个本体里的事"></textarea>
+              <button class="btn primary" id="agent-send" type="submit">发送</button>
+            </div>
+          </form>
+        </section>
+      </div>
     </div>
   </main>
 

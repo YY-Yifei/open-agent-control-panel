@@ -7,6 +7,8 @@ import {
   POLICY_TIERS,
   MAX_RESULT_CHARS,
 } from "../../src/oacp/web/agent/catalog.js";
+import { EDGE_KINDS } from "../../src/oacp/web/ontologygraph.js";
+import { createGraphSeam } from "../../src/oacp/web/ontologypage.js";
 
 // Node < 20 does not expose `crypto` as a global; `postLabel` → `keyThumbprint`
 // asks `globalThis.crypto` (the same shim as `community.test.mjs`).
@@ -1961,4 +1963,407 @@ test("panel_ontology_query says the model is missing instead of claiming no matc
   });
   assert.equal(result.status, "ok");
   assert.match(result.parts[0].text, /model: not available/);
+});
+
+
+// ------------------------------------------------- 本体图页（page: "ontology"）
+
+const ONTOLOGY_PAGE_NAMES = [
+  "graph_edges",
+  "graph_search",
+  "graph_select",
+  "graph_state",
+  "ontology_axioms",
+  "ontology_overview",
+  "ontology_query",
+  "ontology_reason",
+];
+
+/** 图接缝：直接用页面导出的那份判据层（createGraphSeam），替身不再手抄规则。 */
+function fakeGraphSeam() {
+  const calls = [];
+  const view = {
+    selected: "",
+    query: "",
+    hiddenKinds: new Set(["disjoint"]),
+    nodes: [
+      { key: "class:Human", kind: "class", id: "Human", label: "Human" },
+      { key: "slot:name", kind: "slot", id: "name", label: "Name" },
+      { key: "enum:Status", kind: "enum", id: "Status", label: "Status" },
+    ],
+    edges: [{}, {}],
+  };
+  const seam = createGraphSeam({
+    view,
+    selectNode: (key) => {
+      calls.push({ select: key.split(":") });
+      view.selected = key;
+    },
+    scrollToCard: () => {},
+    writeSearch: (text) => calls.push({ search: text }),
+    syncToggle: (kind, visible) => calls.push({ edges: [kind, visible] }),
+    highlight: () => {},
+  });
+  return { seam, calls, state: view };
+}
+
+test("the ontology page's results never point at a panel tool name", async () => {
+  // 提示语里点名的工具必须是这一页真的有的那个（PAGE_ONTOLOGY_TOOLS）：
+  // 漏传 tools 时 formatReasoning 会退回 PANEL_ONTOLOGY_TOOLS，输出里就会出现
+  // 本体图页根本拿不到的 panel_* 名字。
+  const { api, ui } = fakeHost({ api: async () => ontologyPayload() });
+  const pageCatalog = createCatalog({ api, ui, policy: "read", page: "ontology", agentId: "a_1" });
+  for (const name of ONTOLOGY_PAGE_NAMES) {
+    const result = await pageCatalog.execute({
+      name,
+      arguments: { q: "no-such-entry", name: "no-such-entry", kind: "class" },
+      deadlineMs: 5000,
+    });
+    const text = (result.parts || []).map((part) => part.text || "").join("\n");
+    assert.doesNotMatch(text, /panel_[a-z_]+/, `${name} pointed at a panel tool`);
+  }
+
+  // 1) model 没解析出来：axioms / query 都该指向 ontology_overview。
+  const bare = fakeHost({ api: async () => ontologyPayload({ model: {} }) });
+  const bareCatalog = createCatalog({
+    api: bare.api,
+    ui: bare.ui,
+    policy: "read",
+    page: "ontology",
+    agentId: "a_1",
+  });
+  for (const name of ["ontology_axioms", "ontology_query"]) {
+    const result = await bareCatalog.execute({
+      name,
+      arguments: name === "ontology_query" ? { kind: "class", name: "Human" } : {},
+      deadlineMs: 5000,
+    });
+    const text = result.parts[0].text;
+    assert.match(text, /ontology_overview/, `${name} should point at ontology_overview`);
+    assert.doesNotMatch(text, /panel_[a-z_]+/, `${name} pointed at a panel tool`);
+  }
+
+  // 2) 公理超 12 条、推断对超 40 条、还有一个 pending 引擎：三处插值各点各的页内工具。
+  const manyAxioms = Array.from({ length: 14 }, (_, i) => ({
+    left: "Human",
+    right: { op: "class", of: [`C${i}`] },
+  }));
+  const big = ontologyPayload();
+  big.model = {
+    ...big.model,
+    axioms: { equivalences: manyAxioms, disjoints: [], restrictions: [] },
+    reasoning: {
+      resolved: "rl",
+      pending: ["dl"],
+      byEngine: {
+        rl: {
+          engine: "owlrl",
+          consistent: true,
+          unsatisfiable: [],
+          conflicts: [],
+          inferred: {
+            types: Array.from({ length: 41 }, (_, i) => [`x${i}`, "Human"]),
+            hierarchy: [],
+          },
+        },
+      },
+    },
+  };
+  const rich = fakeHost({
+    api: async (path) => {
+      if (path.includes("/reason")) return big.model.reasoning;
+      return big;
+    },
+  });
+  const richCatalog = createCatalog({
+    api: rich.api,
+    ui: rich.ui,
+    policy: "read",
+    page: "ontology",
+    agentId: "a_1",
+  });
+  const overview = await richCatalog.execute({
+    name: "ontology_overview",
+    arguments: {},
+    deadlineMs: 5000,
+  });
+  assert.match(overview.parts[0].text, /ontology_axioms/, "the axioms hint names ontology_axioms");
+  const reason = await richCatalog.execute({
+    name: "ontology_reason",
+    arguments: { detail: "types" },
+    deadlineMs: 5000,
+  });
+  assert.match(reason.parts[0].text, /ontology_query/, "the inferred hint names ontology_query");
+  const query = await richCatalog.execute({
+    name: "ontology_query",
+    arguments: { kind: "class", name: "Human" },
+    deadlineMs: 5000,
+  });
+  assert.match(query.parts[0].text, /ontology_reason/, "the pending hint names ontology_reason");
+  for (const result of [overview, reason, query]) {
+    assert.doesNotMatch(result.parts[0].text, /panel_[a-z_]+/, "pointed at a panel tool");
+  }
+});
+
+function ontologyPayload(overrides = {}) {
+  return {
+    state: "declared",
+    sources: [{ format: "owl", url: "https://agent.example.com/o.ttl", status: "ok", bytes: 42 }],
+    model: {
+      title: "Human ontology",
+      description: "",
+      classes: [{ id: "Human", label: "Human", description: "", parents: ["Person"], slots: ["name"] }],
+      slots: [{ id: "name", label: "Name", description: "", range: "string" }],
+      enums: [{ id: "Status", label: "Status", description: "", values: ["active", "retired"] }],
+      individuals: [{ id: "ada", label: "Ada", classes: ["Human"], fields: [] }],
+      axioms: { equivalences: [], disjoints: [], restrictions: [] },
+      counts: { classes: 1, slots: 1, enums: 1, individuals: 1 },
+    },
+    warnings: [],
+    ...overrides,
+  };
+}
+
+test("the ontology page declares its own 8 read-tier capabilities and none of the panel's read-tier ones", () => {
+  const { api, ui } = fakeHost();
+  const page = createCatalog({ api, ui, policy: "read", page: "ontology", agentId: "a_1" });
+  assert.deepEqual([...page.names].sort(), ONTOLOGY_PAGE_NAMES);
+  assert.equal(page.declarations.length, 8);
+  // 面板页那 37 条一条都不该发到这一页的助手手上（没有输入框、没有会话、没有社区）。
+  assert.equal(page.has("panel_overview"), false);
+  assert.equal(page.has("ui_draft"), false);
+  assert.equal(page.has("ui_open"), false);
+  // 面板页也看不到这 8 条（两套名字互不相交）。
+  const panel = createCatalog({ api, ui, policy: "read" });
+  for (const name of ONTOLOGY_PAGE_NAMES) {
+    assert.equal(panel.has(name), false, `${name} leaked onto the panel page`);
+  }
+  // 任何策略下这 8 条都是 read：read 策略就该全发。
+  for (const policy of ["read", "act", "all", "delegate"]) {
+    const scoped = createCatalog({ api, ui, policy, page: "ontology", agentId: "a_1" });
+    assert.equal(scoped.declarations.length, 8, `${policy} should still expose all 8 read tools`);
+  }
+});
+
+test("ontology_overview reads the bound agent, without an id argument", async () => {
+  const { api, ui, calls } = fakeHost({ api: async () => ontologyPayload() });
+  const catalog = createCatalog({ api, ui, policy: "read", page: "ontology", agentId: "a_9" });
+  const result = await catalog.execute({
+    name: "ontology_overview",
+    arguments: { q: "ada" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.equal(calls[0].path, "/api/panel/agents/a_9/ontology");
+  const text = result.parts[0].text;
+  assert.match(text, /ontology: declared/);
+  assert.match(text, /counts: classes=1 slots=1 enums=1 individuals=1/);
+  // q 与查看器同一把尺子：ada 匹配个体，不匹配 Human 类。
+  assert.match(text, /ada "Ada"/);
+  assert.doesNotMatch(text, /Human "Human"/);
+});
+
+test("ontology_overview refuses an unknown argument instead of dropping it", async () => {
+  const { api, ui } = fakeHost({ api: async () => ontologyPayload() });
+  const catalog = createCatalog({ api, ui, policy: "read", page: "ontology", agentId: "a_9" });
+  const result = await catalog.execute({
+    name: "ontology_overview",
+    arguments: { id: "a_9" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "error");
+  assert.equal(result.reason, "ARGUMENTS_INVALID");
+});
+
+test("the ontology page tools say so when the page has no agent id", async () => {
+  const { api, ui } = fakeHost({ api: async () => ontologyPayload() });
+  const catalog = createCatalog({ api, ui, policy: "read", page: "ontology" });
+  const result = await catalog.execute({
+    name: "ontology_overview",
+    arguments: {},
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "error");
+  assert.match(result.parts[0].text, /no agent id/);
+});
+
+test("ontology_query reads an enum's values (the graph page draws enums too)", async () => {
+  const { api, ui, calls } = fakeHost({ api: async () => ontologyPayload() });
+  const catalog = createCatalog({ api, ui, policy: "read", page: "ontology", agentId: "a_1" });
+  const result = await catalog.execute({
+    name: "ontology_query",
+    arguments: { kind: "enum", name: "Status" },
+    deadlineMs: 5000,
+  });
+  assert.equal(result.status, "ok");
+  assert.equal(calls[0].path, "/api/panel/agents/a_1/ontology");
+  const text = result.parts[0].text;
+  assert.match(text, /query kind=enum name="Status" matched=1/);
+  assert.match(text, /enum Status "Status" values=active,retired/);
+});
+
+test("ontology_axioms and ontology_reason bind the page's agent id", async () => {
+  const axioms = {
+    kind: "all",
+    total: 1,
+    counts: { restriction: 1 },
+    items: [
+      {
+        category: "restriction",
+        onClass: "Human",
+        onProperty: "name",
+        op: "restriction",
+        kind: "cardinality",
+        value: 1,
+      },
+    ],
+  };
+  const reasoning = {
+    requested: "auto",
+    resolved: "rl",
+    engineSource: "auto",
+    available: { rl: { ok: true, engine: "owlrl", version: "1" }, dl: { ok: false, reason: "no java" } },
+    byEngine: {
+      rl: {
+        engine: "owlrl",
+        consistent: true,
+        unsatisfiable: [],
+        conflicts: [],
+        counts: { inferredTypes: 0, inferredHierarchy: 1, inferredSameAs: 0 },
+        inferred: { hierarchy: [["Human", "Person"]], types: [] },
+      },
+    },
+    triples: 3,
+    pending: [],
+  };
+  const paths = [];
+  const { api, ui } = fakeHost({
+    api: async (path) => {
+      paths.push(path);
+      if (path.includes("/reason")) return reasoning;
+      if (path.includes("/axioms")) {
+        // 服务端按请求的 kind 回（这里照做，测试才钉得住 query 真的传过去了）。
+        const match = /[?&]kind=([^&]+)/.exec(path);
+        return { ...axioms, kind: match ? decodeURIComponent(match[1]) : "all" };
+      }
+      // 公理层先读一次本体确认它声明了源（与 panel_ontology_axioms 同一条路）。
+      return ontologyPayload();
+    },
+  });
+  const catalog = createCatalog({ api, ui, policy: "read", page: "ontology", agentId: "a_1" });
+
+  const axiomResult = await catalog.execute({
+    name: "ontology_axioms",
+    arguments: { kind: "restriction" },
+    deadlineMs: 5000,
+  });
+  assert.equal(axiomResult.status, "ok");
+  assert.match(axiomResult.parts[0].text, /axioms kind=restriction total=1/);
+  assert.equal(paths[0], "/api/panel/agents/a_1/ontology");
+  assert.match(paths[1], /^\/api\/panel\/agents\/a_1\/ontology\/axioms\?/);
+  assert.match(paths[1], /kind=restriction/);
+
+  const reasonResult = await catalog.execute({
+    name: "ontology_reason",
+    arguments: { engine: "auto", detail: "hierarchy" },
+    deadlineMs: 5000,
+  });
+  assert.equal(reasonResult.status, "ok");
+  assert.match(paths[2], /^\/api\/panel\/agents\/a_1\/ontology\/reason\?/);
+  assert.match(reasonResult.parts[0].text, /\[rl\] engine=owlrl consistent=true/);
+  assert.match(reasonResult.parts[0].text, /inferred hierarchy \(by owlrl — not asserted\)/);
+  assert.match(reasonResult.parts[0].text, /Human -> Person/);
+});
+
+test("the graph tools drive the page seam and report what changed", async () => {
+  const { api, ui } = fakeHost();
+  const { seam, calls, state } = fakeGraphSeam();
+  const catalog = createCatalog({
+    api,
+    ui: { ...ui, graph: seam },
+    policy: "read",
+    page: "ontology",
+    agentId: "a_1",
+  });
+
+  const before = await catalog.execute({ name: "graph_state", arguments: {}, deadlineMs: 5000 });
+  assert.equal(before.status, "ok");
+  assert.match(before.parts[0].text, /nodes=3 edges=2/);
+  assert.match(before.parts[0].text, /selected=\(none\)/);
+  assert.match(before.parts[0].text, /hidden edges: disjoint/);
+
+  const picked = await catalog.execute({
+    name: "graph_select",
+    arguments: { kind: "class", id: "Human" },
+    deadlineMs: 5000,
+  });
+  assert.equal(picked.status, "ok");
+  assert.match(picked.parts[0].text, /selected class Human \(Human\)/);
+  assert.deepEqual(calls[0], { select: ["class", "Human"] });
+
+  const missing = await catalog.execute({
+    name: "graph_select",
+    arguments: { kind: "class", id: "Missing" },
+    deadlineMs: 5000,
+  });
+  assert.equal(missing.status, "error");
+  assert.match(missing.parts[0].text, /no class named Missing/);
+
+  const searched = await catalog.execute({
+    name: "graph_search",
+    arguments: { text: "human" },
+    deadlineMs: 5000,
+  });
+  assert.equal(searched.status, "ok");
+  assert.match(searched.parts[0].text, /search="human"/);
+  assert.equal(state.query, "human");
+
+  const cleared = await catalog.execute({ name: "graph_search", arguments: {}, deadlineMs: 5000 });
+  assert.equal(cleared.parts[0].text, "search cleared");
+
+  const shown = await catalog.execute({
+    name: "graph_edges",
+    arguments: { kind: "disjoint", visible: true },
+    deadlineMs: 5000,
+  });
+  assert.equal(shown.status, "ok");
+  assert.match(shown.parts[0].text, /edges disjoint shown/);
+  assert.match(shown.parts[0].text, /visible: subclass,slot,equivalence,disjoint/);
+
+  const hidden = await catalog.execute({
+    name: "graph_edges",
+    arguments: { kind: "slot", visible: false },
+    deadlineMs: 5000,
+  });
+  assert.match(hidden.parts[0].text, /edges slot hidden/);
+
+  const bogus = await catalog.execute({
+    name: "graph_edges",
+    arguments: { kind: "bogus", visible: true },
+    deadlineMs: 5000,
+  });
+  assert.equal(bogus.status, "error");
+  assert.equal(bogus.reason, "ARGUMENTS_INVALID");
+
+  const after = await catalog.execute({ name: "graph_state", arguments: {}, deadlineMs: 5000 });
+  assert.match(after.parts[0].text, /selected=class Human/);
+  assert.match(after.parts[0].text, /hidden edges: slot/);
+});
+
+test("a page with no graph seam says so instead of failing with a TypeError", async () => {
+  const { api, ui } = fakeHost();
+  const catalog = createCatalog({ api, ui, policy: "read", page: "ontology", agentId: "a_1" });
+  const result = await catalog.execute({ name: "graph_state", arguments: {}, deadlineMs: 5000 });
+  assert.equal(result.status, "error");
+  assert.match(result.parts[0].text, /no ontology graph/);
+});
+
+test("every ontology page capability is a legal name with a closed object schema", () => {
+  const { api, ui } = fakeHost();
+  const catalog = createCatalog({ api, ui, policy: "read", page: "ontology", agentId: "a_1" });
+  for (const declaration of catalog.declarations) {
+    assert.match(declaration.name, NAME);
+    assert.equal(declaration.parameters.type, "object");
+    assert.equal(declaration.parameters.additionalProperties, false);
+  }
 });

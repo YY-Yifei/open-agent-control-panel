@@ -4,7 +4,7 @@ What is pinned here is what "the panel verifies itself" has to mean:
 
 * ``oacp.ttl`` parses through ``parse_rdf`` / ``normalize_owl`` with no warnings —
   the reader that reads an agent's ontology reads the panel's own one cleanly;
-* every code fact it claims (tiers, the 37 declarations and their tiers, the
+* every code fact it claims (tiers, the 45 declarations and their tiers, the
   policy → tier map, the source formats, the two engines) is compared against
   the constant the code actually runs on, and a mismatch is **reported**;
 * on a host whose DL resolves, the classification check runs too, and on one
@@ -79,10 +79,11 @@ def test_the_panel_reads_its_own_ontology_with_no_warnings(monkeypatch) -> None:
     assert report["reasoning"]["consistent"] is True
     assert report["reasoning"]["skipped"] == ""
 
-    # 11 classes, 3 slots, 37 declarations + 4 tiers + 4 policies + 2 reasoners + 3 formats.
+    # 11 classes, 3 slots, 45 declarations (panel 37 + ontology page 8)
+    # + 4 tiers + 4 policies + 2 reasoners + 3 formats.
     assert report["ontology"]["classes"] == 11
     assert report["ontology"]["slots"] == 3
-    assert report["ontology"]["individuals"] == 50
+    assert report["ontology"]["individuals"] == 58
 
     ids = [check["id"] for check in report["checks"]]
     assert ids == ["parse", "reason", "tiers", "declarations", "policies", "formats", "engines"]
@@ -94,8 +95,8 @@ def test_the_declarations_check_names_the_tier_split(monkeypatch) -> None:
     monkeypatch.setattr(selfcheck_mod, "engine_available", _no_dl)
     report = selfcheck_mod.self_check(engine="rl")
     check = next(item for item in report["checks"] if item["id"] == "declarations")
-    assert "37 declarations match catalog.js" in check["detail"]
-    assert "read 29" in check["detail"] and "delegate 1" in check["detail"]
+    assert "45 declarations match catalog.js" in check["detail"]
+    assert "read 37" in check["detail"] and "delegate 1" in check["detail"]
 
 
 def test_dl_classification_passes_when_every_declaration_is_classified(monkeypatch) -> None:
@@ -111,7 +112,7 @@ def test_dl_classification_passes_when_every_declaration_is_classified(monkeypat
     assert report["reasoning"]["resolved"] == "dl"
     check = next(item for item in report["checks"] if item["id"] == "classification")
     assert check["ok"] is True
-    assert check["detail"] == "DL classified all 37 declarations into their tier class"
+    assert check["detail"] == "DL classified all 45 declarations into their tier class"
     assert report["notes"] == []
 
 

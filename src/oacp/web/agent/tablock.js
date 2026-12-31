@@ -55,9 +55,9 @@ function makeId() {
   return Math.random().toString(16).slice(2, 18);
 }
 
-function readOwner(storage) {
+function readOwner(storage, key) {
   try {
-    const raw = storage.getItem(OWNER_KEY);
+    const raw = storage.getItem(key);
     if (!raw) return null;
     const parsed = JSON.parse(raw);
     return parsed && typeof parsed === "object" ? parsed : null;
@@ -66,10 +66,10 @@ function readOwner(storage) {
   }
 }
 
-function writeOwner(storage, value) {
+function writeOwner(storage, value, key) {
   try {
-    if (value === null) storage.removeItem(OWNER_KEY);
-    else storage.setItem(OWNER_KEY, JSON.stringify(value));
+    if (value === null) storage.removeItem(key);
+    else storage.setItem(key, JSON.stringify(value));
   } catch {
     /* private mode / quota: the in-memory answer still stands for this tab */
   }
@@ -82,8 +82,20 @@ function writeOwner(storage, value) {
  * @param {(leader: boolean) => void} [options.onChange] fires when leadership flips
  * @param {Storage} [options.storage]
  * @param {number} [options.now] injectable clock, for tests
+ * @param {string} [options.ownerKey] 锁的 localStorage 键（默认 OWNER_KEY）
+ * @param {string} [options.channelName] BroadcastChannel 名（默认 CHANNEL_NAME）
+ *
+ * `ownerKey` / `channelName` 可换：本体图页的助手是**另一个**助手（另一套声明、
+ * 另一份对话），它不该和面板页的助手抢同一把锁 —— 那一页开着时，面板的抽屉
+ * 会一直显示「在另一个标签页运行」。同一个页面多开时仍然只许一个连接。
  */
-export function createTabLock({ onChange, storage, now = () => Date.now() } = {}) {
+export function createTabLock({
+  onChange,
+  storage,
+  now = () => Date.now(),
+  ownerKey = OWNER_KEY,
+  channelName = CHANNEL_NAME,
+} = {}) {
   const store = storage || (typeof localStorage !== "undefined" ? localStorage : null);
   const local = { tabId: makeId(), startedAt: now() };
   let leader = false;
@@ -93,14 +105,14 @@ export function createTabLock({ onChange, storage, now = () => Date.now() } = {}
 
   function announce(type) {
     try {
-      channel?.postMessage({ type, tabId: local.tabId, startedAt: local.startedAt });
+      channel?.postMessage({ type, ownerKey, tabId: local.tabId, startedAt: local.startedAt });
     } catch {
       /* the channel is an accelerator, never the source of truth */
     }
   }
 
   function claim() {
-    writeOwner(store, { tabId: local.tabId, startedAt: local.startedAt, ts: now() });
+    writeOwner(store, { tabId: local.tabId, startedAt: local.startedAt, ts: now() }, ownerKey);
   }
 
   function evaluate() {
@@ -112,7 +124,7 @@ export function createTabLock({ onChange, storage, now = () => Date.now() } = {}
       }
       return;
     }
-    const beat = readOwner(store);
+    const beat = readOwner(store, ownerKey);
     const mine = beat && beat.tabId === local.tabId;
     const win = mine || electLeader(local, beat, now());
     if (win) {
@@ -133,8 +145,8 @@ export function createTabLock({ onChange, storage, now = () => Date.now() } = {}
     if (timer) clearInterval(timer);
     timer = null;
     if (store) {
-      const beat = readOwner(store);
-      if (beat && beat.tabId === local.tabId) writeOwner(store, null);
+      const beat = readOwner(store, ownerKey);
+      if (beat && beat.tabId === local.tabId) writeOwner(store, null, ownerKey);
     }
     announce("release");
     if (leader) {
@@ -165,10 +177,15 @@ export function createTabLock({ onChange, storage, now = () => Date.now() } = {}
     timer = setInterval(evaluate, BEAT);
     if (typeof BroadcastChannel === "function") {
       try {
-        channel = new BroadcastChannel(CHANNEL_NAME);
+        channel = new BroadcastChannel(channelName);
         // A holder that just gave up should be replaced now, not in up to 3s.
+        // 只认自己这把锁的 release：不同 ownerKey 的锁可能共用一个频道名
+        // （本体图页按 agentId 分锁），别人的释放不该把这边叫醒。
         channel.onmessage = (event) => {
-          if (event?.data?.type === "release") evaluate();
+          if (event?.data?.type !== "release") return;
+          const theirs = event.data.ownerKey;
+          if (theirs !== undefined && theirs !== ownerKey) return;
+          evaluate();
         };
       } catch {
         channel = null;
@@ -180,7 +197,7 @@ export function createTabLock({ onChange, storage, now = () => Date.now() } = {}
       // A tab that was in the background may have missed its beats; the storage
       // event is delivered when it wakes up, so this is the cheap truthful check.
       window.addEventListener("storage", (event) => {
-        if (event.key === OWNER_KEY) evaluate();
+        if (event.key === ownerKey) evaluate();
       });
     }
     return leader;

@@ -63,6 +63,31 @@ export const TEXT = {
     "og.multivalued": "多值",
     "og.orphanSlots": "未归属任何类的槽位：{list}",
 
+    // —— 本体助手（panel.js 的抽屉认这些键：状态、思考、提示、确认门）
+    "agent.title": "本体助手",
+    "agent.input": "本体助手输入框",
+    "agent.placeholder": "问我这个本体里的事：类、槽位、实例、公理、推理",
+    "agent.send": "发送",
+    "agent.online": "在线",
+    "agent.offline": "未连接",
+    "agent.elsewhere": "助手在另一个标签页运行",
+    "agent.ready": "已连接，{n} 个能力可用",
+    "agent.thinking": "正在回答…",
+    "agent.clear": "清空",
+    "agent.stop": "停止",
+    "agent.cleared": "对话已清空",
+    "agent.cancelled": "这一轮被取消了",
+    "agent.failed": "这一轮失败了",
+    "agent.empty": "这一轮没有文字输出",
+    "agent.confirm.ok": "确认",
+    "agent.close": "关闭",
+
+    // duration.js 的 formatDuration 也走这一份 t()：缺了这四键，用时会被念成 "dur.s"。
+    "dur.under": "不到 1 秒",
+    "dur.s": "{n} 秒",
+    "dur.ms": "{m} 分 {s} 秒",
+    "dur.hm": "{h} 小时 {m} 分",
+
     // —— 公理的人读骨架（与 app.js 的 DICT 同词；describeAxiom 从这一份取词）——
     "ontology.axiom.category.restriction": "约束",
     "ontology.axiom.category.equivalence": "等价定义",
@@ -145,6 +170,29 @@ export const TEXT = {
     "og.required": "required",
     "og.multivalued": "multi-valued",
     "og.orphanSlots": "Slots with no class: {list}",
+
+    "agent.title": "Ontology assistant",
+    "agent.input": "Message to the ontology assistant",
+    "agent.placeholder": "Ask about this ontology: classes, slots, individuals, axioms, reasoning",
+    "agent.send": "Send",
+    "agent.online": "online",
+    "agent.offline": "not connected",
+    "agent.elsewhere": "The assistant is running in another tab",
+    "agent.ready": "connected, {n} capabilities available",
+    "agent.thinking": "Answering…",
+    "agent.clear": "Clear",
+    "agent.stop": "Stop",
+    "agent.cleared": "Conversation cleared",
+    "agent.cancelled": "The turn was cancelled",
+    "agent.failed": "The turn failed",
+    "agent.empty": "The turn produced no text",
+    "agent.confirm.ok": "Confirm",
+    "agent.close": "Close",
+
+    "dur.under": "under 1s",
+    "dur.s": "{n}s",
+    "dur.ms": "{m}m {s}s",
+    "dur.hm": "{h}h {m}m",
 
     "ontology.axiom.category.restriction": "Restrictions",
     "ontology.axiom.category.equivalence": "Equivalences",
@@ -252,16 +300,34 @@ export function normalizeModel(raw) {
   };
 }
 
-async function fetchOntology(agentId, lang) {
-  const headers = { "accept-language": lang === "zh" ? "zh-CN,zh;q=0.9" : "en" };
-  let token = "";
+/** 这台浏览器存的面板口令（与 app.js 的 TOKEN_KEY 同一个键）。 */
+function panelToken() {
   try {
-    token = localStorage.getItem("oacp.token") || "";
+    return localStorage.getItem("oacp.token") || "";
   } catch {
     /* storage blocked: send no token, the server will say if it needs one */
+    return "";
   }
+}
+
+/**
+ * 一次面板 API 调用：口令头、401 的稳定 code、错误里的 detail 都按 app.js 的
+ * `panelFetch` 来 —— 助手的工具与页面自己取数是同一条路，不会一边说「口令要重输」
+ * 另一边说 HTTP 401。
+ */
+async function api(path, options = {}, lang = "zh") {
+  const headers = {
+    "accept-language": lang === "zh" ? "zh-CN,zh;q=0.9" : "en",
+    ...(options.headers || {}),
+  };
+  const token = panelToken();
   if (token) headers["x-panel-token"] = token;
-  const response = await fetch(`/api/panel/agents/${encodeURIComponent(agentId)}/ontology`, { headers });
+  const init = { ...options, headers };
+  if (options.body !== undefined && typeof options.body !== "string") {
+    init.body = JSON.stringify(options.body);
+    headers["content-type"] = "application/json";
+  }
+  const response = await fetch(path, init);
   if (response.status === 401) {
     const error = new Error("panel token required");
     error.code = "panel_token_required";
@@ -270,9 +336,18 @@ async function fetchOntology(agentId, lang) {
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
     const detail = payload && (payload.detail || payload.message);
-    throw new Error(typeof detail === "string" && detail ? detail : `HTTP ${response.status}`);
+    const error = new Error(
+      typeof detail === "string" && detail ? detail : `HTTP ${response.status}`,
+    );
+    error.code = payload && payload.code;
+    throw error;
   }
+  if (response.status === 204) return null;
   return response.json();
+}
+
+async function fetchOntology(agentId, lang) {
+  return api(`/api/panel/agents/${encodeURIComponent(agentId)}/ontology`, {}, lang);
 }
 
 /**
@@ -294,6 +369,19 @@ export async function boot() {
   if (brandEl) brandEl.textContent = t("og.brand");
   const backEl = document.querySelector("[data-back]");
   if (backEl) backEl.textContent = t("og.back");
+  const setText = (id, text) => {
+    const node = byId(id);
+    if (node) node.textContent = text;
+  };
+  setText("agent-title", t("agent.title"));
+  setText("agent-send", t("agent.send"));
+  setText("agent-clear", t("agent.clear"));
+  setText("agent-stop", t("agent.stop"));
+  const agentInput = byId("agent-input");
+  if (agentInput) {
+    agentInput.placeholder = t("agent.placeholder");
+    agentInput.setAttribute("aria-label", t("agent.input"));
+  }
 
   const notice = byId("notice");
   const showNotice = (message, kind = "warn") => {
@@ -304,6 +392,15 @@ export async function boot() {
   };
   const hideNotice = () => {
     if (notice) notice.hidden = true;
+  };
+  // 助手的 toast 走同一条反馈条：这一页没有 toast 根节点，而「对话已清空」之类的
+  // 短提示仍要说出口。几秒后自己收回去，不占着图底下的位置。
+  let toastTimer = 0;
+  const toast = (message, kind = "warn") => {
+    const level = { error: "error", ok: "info" }[kind] || "warn";
+    showNotice(message, level);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(hideNotice, 4000);
   };
 
   const params = new URLSearchParams(location.search);
@@ -337,7 +434,68 @@ export async function boot() {
     showNotice(t("og.noModel"));
     return;
   }
-  render({ model, graph, t });
+  const rendered = render({ model, graph, t });
+  if (rendered) {
+    await startAssistant({ agentId, model, t, lang, graph: rendered.graph, toast });
+  }
+}
+
+/**
+ * 这一页的专属助手（本体助手）：同一套抽屉（AgentClient + tablock + 转录），
+ * 但换一份声明（catalog 里 `page: "ontology"` 那 8 条）、一份指令、一把锁、一份转录。
+ * 连不上（没配 aaas / 面板不可达）就什么都不显示 —— 没有这一块，页面照旧。
+ */
+async function startAssistant({ agentId, model, t, lang, graph, toast }) {
+  let panel = null;
+  try {
+    // 懒加载：助手的模块里有语法错或 import 失败时，不该把整张图也拖下去。
+    const [{ createAgentPanel }, { ONTOLOGY_INSTRUCTIONS }] = await Promise.all([
+      import("./agent/panel.js"),
+      import("./agent/catalog.js"),
+    ]);
+    const host = {
+      api: (path, options) => api(path, options, lang),
+      t,
+      toast,
+      lang: () => lang,
+      panelToken,
+      // 图接缝：catalog 的 graph_state / graph_select / graph_search / graph_edges 打到这里。
+      graph,
+      state: {},
+    };
+    const title = model && model.title ? `（${model.title}）` : "";
+    panel = createAgentPanel({
+      host,
+      scope: {
+        page: "ontology",
+        agentId,
+        instructions: `${ONTOLOGY_INSTRUCTIONS}\n\n这一页对应的智能体：${agentId}${title}。`,
+        // 转录与锁都按 agentId 分开：两个不同本体的图页各聊各的；同一个本体多开时
+        // 仍然只有一个连接（与面板页那把锁也是分开的，两页可以同时用）。
+        logKey: `oacp.ontology.agent.log.${agentId}`,
+        lock: {
+          ownerKey: `oacp.ontology.agent.owner.${agentId}`,
+          channelName: "oacp.ontology.agent",
+        },
+        // 连上（或另一个标签页握着锁）才把这一列放出来 —— 与面板页同一个回答：
+        // 连不上就当这个功能不存在，而不是留一个永远「未连接」的空列。
+        onStatus: (state) => {
+          const box = document.getElementById("ontology-agent");
+          if (box && (state === "online" || state === "elsewhere")) box.hidden = false;
+        },
+      },
+    });
+    panel.bind();
+  } catch (error) {
+    console.warn("ontology assistant unavailable", error);
+    return;
+  }
+  try {
+    await panel.boot();
+  } catch (error) {
+    // 连不上就什么都不显示 —— 图已经画好了，别把这一块的不在场变成整页的错。
+    console.warn("ontology assistant unavailable", error);
+  }
 }
 
 function render({ model, graph, t }) {
@@ -491,6 +649,94 @@ function render({ model, graph, t }) {
     });
   }
   paintDetail(state);
+
+  // 本体助手的图接缝（catalog 的 graph_* 能力打到这里）。判据仍在这一层：模型与
+  // 人点的是同一张卡片、同一个搜索框、同一排勾选框。
+  const graphSeam = createGraphSeam({
+    view: {
+      get selected() {
+        return state.selected;
+      },
+      get query() {
+        return state.query;
+      },
+      set query(value) {
+        state.query = value;
+      },
+      hiddenKinds: state.hiddenKinds,
+      nodes: state.graph.nodes,
+      edges: state.graph.edges,
+    },
+    selectNode: (key) => selectNode(state, key),
+    scrollToCard: (key) => {
+      const card = state.cards.get(key);
+      if (card && typeof card.scrollIntoView === "function") {
+        card.scrollIntoView({ block: "nearest", inline: "nearest" });
+      }
+    },
+    writeSearch: (text) => {
+      if (search) search.value = text;
+    },
+    syncToggle: (kind, visible) => {
+      const input = toggles ? toggles.querySelector(`input[data-kind="${kind}"]`) : null;
+      if (input) input.checked = visible;
+    },
+    highlight: () => applyHighlight(state),
+  });
+  return { graph: graphSeam };
+}
+
+/**
+ * 图接缝的判据层（不碰 DOM）：把「选中 / 搜索 / 连线开关」这三条规则从页面里提出来，
+ * 于是它们能在 node 里单测 —— 替身不会和真实实现分叉。
+ *
+ * `view` 是页面的那份状态视图：`{ selected, query, hiddenKinds: Set, nodes, edges }`；
+ * 五个回调负责真正碰 DOM（选中 / 滚动 / 写搜索框 / 同步勾选框 / 重画高亮）。
+ */
+export function createGraphSeam({
+  view,
+  selectNode: pick,
+  scrollToCard,
+  writeSearch,
+  syncToggle,
+  highlight,
+}) {
+  const seam = {
+    state() {
+      const node = view.selected ? view.nodes.find((item) => item.key === view.selected) : null;
+      return {
+        nodes: view.nodes.length,
+        edges: view.edges.length,
+        selected: node ? { kind: node.kind, id: node.id, label: node.label } : null,
+        query: view.query,
+        hiddenKinds: EDGE_KINDS.filter((kind) => view.hiddenKinds.has(kind)),
+        visibleKinds: EDGE_KINDS.filter((kind) => !view.hiddenKinds.has(kind)),
+      };
+    },
+    select(kind, id) {
+      const key = nodeKey(kind, id);
+      const node = view.nodes.find((item) => item.key === key);
+      if (!node) throw new Error(`no ${kind} named ${id} in this graph`);
+      pick(key);
+      scrollToCard(key);
+      return { kind: node.kind, id: node.id, label: node.label };
+    },
+    search(text) {
+      view.query = String(text || "");
+      writeSearch(view.query);
+      highlight();
+      return view.query;
+    },
+    edges(kind, visible) {
+      if (!EDGE_KINDS.includes(kind)) throw new Error(`unknown edge kind: ${kind}`);
+      if (visible) view.hiddenKinds.delete(kind);
+      else view.hiddenKinds.add(kind);
+      syncToggle(kind, Boolean(visible));
+      highlight();
+      return seam.state();
+    },
+  };
+  return seam;
 }
 
 function selectNode(state, key) {
